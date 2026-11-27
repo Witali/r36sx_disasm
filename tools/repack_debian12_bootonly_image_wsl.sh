@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SRC_IMG=${1:-/mnt/c/Work/r36sx_disasm/local_artifacts/r36sx_debian12_mipsel_essential.img}
-OUT_IMG=${2:-/mnt/c/Work/r36sx_disasm/local_artifacts/r36sx_debian12_mipsel_bootonly.img}
-WORKSPACE=${WORKSPACE:-/mnt/c/Work/r36sx_disasm}
+WORKSPACE=${WORKSPACE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
+SRC_IMG=${1:-$WORKSPACE/local_artifacts/r36sx_debian12_mipsel_essential.img}
+OUT_IMG=${2:-$WORKSPACE/local_artifacts/r36sx_debian12_mipsel_bootonly.img}
 NEW_SIZE_MIB=${NEW_SIZE_MIB:-4096}
 BOOT_SIZE_MIB=${BOOT_SIZE_MIB:-256}
 BOOTARGS=${BOOTARGS:-"root=/dev/mmcblk0p2 rootfstype=ext4 rootwait rw init=/sbin/init console=tty1 earlycon= no_console_suspend noirqdebug"}

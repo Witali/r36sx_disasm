@@ -59,24 +59,23 @@ but that tree is not a reliable Windows installation.
 From WSL/Linux, from the same workspace:
 
 ```sh
-cd /mnt/c/Work/r36sx_disasm
+# Run from the repository root.
 mkdir -p tools/sf3000-linux
 tar -xzf tools/mipsel-buildroot-linux-gnu_sdk-buildroot.tar.gz -C tools/sf3000-linux
-cd tools/sf3000-linux/mipsel-buildroot-linux-gnu_sdk-buildroot
-./relocate-sdk.sh
+(cd tools/sf3000-linux/mipsel-buildroot-linux-gnu_sdk-buildroot && ./relocate-sdk.sh)
 ```
 
 Then build the demo core:
 
 ```sh
-cd /mnt/c/Work/r36sx_disasm/homebrew/libretro_button_demo
-make CC=/mnt/c/Work/r36sx_disasm/tools/sf3000-linux/mipsel-buildroot-linux-gnu_sdk-buildroot/bin/mips-mti-linux-gnu-gcc
+cd homebrew/libretro_button_demo
+make CC=../../tools/sf3000-linux/mipsel-buildroot-linux-gnu_sdk-buildroot/bin/mips-mti-linux-gnu-gcc
 ```
 
 If the compiler is actually under `opt/ext-toolchain/bin`, use:
 
 ```sh
-make CC=/mnt/c/Work/r36sx_disasm/tools/sf3000-linux/mipsel-buildroot-linux-gnu_sdk-buildroot/opt/ext-toolchain/bin/mips-mti-linux-gnu-gcc
+make CC=../../tools/sf3000-linux/mipsel-buildroot-linux-gnu_sdk-buildroot/opt/ext-toolchain/bin/mips-mti-linux-gnu-gcc
 ```
 
 Expected output:
@@ -198,7 +197,7 @@ Build from Windows PowerShell:
 Or directly from WSL:
 
 ```powershell
-wsl bash -lc "cd /mnt/c/Work/r36sx_disasm && bash homebrew/pico_286/build_pico_286_wsl.sh"
+wsl --cd (Get-Location).Path --exec bash homebrew/pico_286/build_pico_286_wsl.sh
 ```
 
 The script writes `homebrew/pico_286/pico_286.gcc` by default and passes:

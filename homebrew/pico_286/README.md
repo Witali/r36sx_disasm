@@ -718,7 +718,7 @@ and audio buffer copies through shared helpers with portable fallbacks:
 Equivalent direct WSL command:
 
 ```powershell
-wsl bash -lc "cd /mnt/c/Work/r36sx_disasm && bash homebrew/pico_286/build_pico_286_wsl.sh --opt-level O3 --strip --out homebrew/pico_286/pico_286.gcc.o3"
+wsl --cd (Get-Location).Path --exec bash homebrew/pico_286/build_pico_286_wsl.sh --opt-level O3 --strip --out homebrew/pico_286/pico_286.gcc.o3
 ```
 
 The Windows/Zig script remains only as a fallback build path.  Zig/LLVM's MIPS

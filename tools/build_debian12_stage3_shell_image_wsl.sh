@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-OUT_IMG=${1:-/mnt/c/Work/r36sx_disasm/local_artifacts/r36sx_debian12_stage3_shell.img}
-WORKSPACE=${WORKSPACE:-/mnt/c/Work/r36sx_disasm}
+WORKSPACE=${WORKSPACE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
+OUT_IMG=${1:-$WORKSPACE/local_artifacts/r36sx_debian12_stage3_shell.img}
 SIZE_MIB=${SIZE_MIB:-4096}
 BOOT_SIZE_MIB=${BOOT_SIZE_MIB:-2048}
 PART_START_MIB=${PART_START_MIB:-4}

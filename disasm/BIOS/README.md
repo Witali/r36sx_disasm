@@ -131,6 +131,6 @@ rebuilt as a byte-identical ROM:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\disasm\BIOS\make_pcxtbios_init_nasm.ps1
-wsl sh -lc 'cd /mnt/c/Work/r36sx_disasm && nasm -f bin disasm/BIOS/nasm_attempt/pcxtbios_init_annotated_nasm.asm -o disasm/BIOS/nasm_attempt/pcxtbios_init_annotated.bin'
-wsl sh -lc 'cd /mnt/c/Work/r36sx_disasm && cmp -s disasm/BIOS/pcxtbios.bin disasm/BIOS/nasm_attempt/pcxtbios_init_annotated.bin && echo cmp_identical'
+wsl --cd (Get-Location).Path --exec nasm -f bin disasm/BIOS/nasm_attempt/pcxtbios_init_annotated_nasm.asm -o disasm/BIOS/nasm_attempt/pcxtbios_init_annotated.bin
+wsl --cd (Get-Location).Path --exec sh -c 'cmp -s disasm/BIOS/pcxtbios.bin disasm/BIOS/nasm_attempt/pcxtbios_init_annotated.bin && echo cmp_identical'
 ```
