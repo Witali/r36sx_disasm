@@ -159,8 +159,11 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
             ///         CPU_IP &= 0xFFFF;
             //            savecs = CPU_CS;
             //            saveip = ip;
-            // W/A-hack: last byte of interrupts table (actually should not be ever used as CS:IP)
-            if (unlikely(CPU_CS == XMS_FN_CS && ip == XMS_FN_IP)) {
+            if (unlikely(r36sx_cpu_bios_video_entry())) {
+                /* The HLE ROM service has completed; consume the caller's
+                 * interrupt frame with the ordinary IRET implementation. */
+                opcode = 0xCF;
+            } else if (unlikely(CPU_CS == XMS_FN_CS && ip == XMS_FN_IP)) {
                 // hook for XMS
                 opcode = xms_handler(); // always returns RET TODO: far/short ret?
             } else {
