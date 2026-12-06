@@ -25,8 +25,8 @@ GE-команды пока не отправляются. Формат command q
 
 Из корня репозитория:
 
-```sh
-wsl bash -lc "cd /mnt/c/Work/r36sx_disasm && ./homebrew/fb-test/build_fb_test_wsl.sh --strip --install"
+```powershell
+wsl --cd (Get-Location).Path --exec bash homebrew/fb-test/build_fb_test_wsl.sh --strip --install
 ```
 
 Пути установки:

@@ -119,7 +119,7 @@ Useful targets:
 Typical command shape under Linux/WSL:
 
 ```sh
-cd /mnt/c/Work/r36sx_disasm
+# Run from the repository root in WSL/Linux.
 tools/mipsel-buildroot-linux-gnu_sdk-buildroot/opt/ext-toolchain/bin/qemu-mipsel \
   -L disk_image/rootfs \
   disk_image/cubegm/icube

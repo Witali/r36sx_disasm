@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMG=${1:-/mnt/c/Work/r36sx_disasm/local_artifacts/r36sx_debian12_mipsel_bootonly.img}
+WORKSPACE=${WORKSPACE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
+IMG=${1:-$WORKSPACE/local_artifacts/r36sx_debian12_mipsel_bootonly.img}
 
 if [[ $(id -u) -ne 0 ]]; then
     echo "Run as root in WSL" >&2

@@ -37,8 +37,8 @@ if [[ $(id -u) -ne 0 ]]; then
     exit 1
 fi
 
+WORKSPACE=${WORKSPACE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
 TARGET_DISK=$1
-WORKSPACE=${WORKSPACE:-/mnt/c/Work/r36sx_disasm}
 DISK_IMAGE_SRC=${DISK_IMAGE_SRC:-$WORKSPACE/disk_image}
 BOOT_MNT=${BOOT_MNT:-/mnt/r36sx-boot}
 ROOT_MNT=${ROOT_MNT:-/mnt/r36sx-root}

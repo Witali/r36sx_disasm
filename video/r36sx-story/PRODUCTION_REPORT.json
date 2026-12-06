@@ -1,0 +1,445 @@
+{
+  "date": "2026-10-17",
+  "repository_baseline": "ad37bb30",
+  "title": "Reverse Engineering the R36SX: From Stock Firmware to DOS",
+  "voice": "en-US-JennyNeural",
+  "voice_rate": "-4%",
+  "verification": {
+    "file": "C:/Work/YouTube Videos/R36SX/R36SX-From-Stock-Firmware-to-DOS-English.mp4",
+    "sha256": "c9627558d9fd86445d6da35c7f6b9cc05d4e85695e1bad0c4d0766d0088cefa6",
+    "bytes": 81343183,
+    "duration_seconds": 519.2333333333333,
+    "video_frames": 15577,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30.0,
+    "chapters": 14,
+    "packets": {
+      "v:0": {
+        "count": 15577,
+        "max_dts_step": 0.03333400000008169
+      },
+      "a:0": {
+        "count": 24341,
+        "max_dts_step": 0.02133400000002439
+      }
+    },
+    "scene_audio": [
+      {
+        "scene": "opening",
+        "reference_rms": 0.1390705108642578,
+        "correlation": 0.9999028744288984
+      },
+      {
+        "scene": "backup",
+        "reference_rms": 0.14247183501720428,
+        "correlation": 0.9999365874198075
+      },
+      {
+        "scene": "platform",
+        "reference_rms": 0.15221914649009705,
+        "correlation": 0.9999548753034637
+      },
+      {
+        "scene": "loader",
+        "reference_rms": 0.14450041949748993,
+        "correlation": 0.9999277794106995
+      },
+      {
+        "scene": "first-code",
+        "reference_rms": 0.14770007133483887,
+        "correlation": 0.9999620445444428
+      },
+      {
+        "scene": "driver",
+        "reference_rms": 0.14739137887954712,
+        "correlation": 0.9999629167943987
+      },
+      {
+        "scene": "boot-route",
+        "reference_rms": 0.14399079978466034,
+        "correlation": 0.9999287449034469
+      },
+      {
+        "scene": "native",
+        "reference_rms": 0.1450592428445816,
+        "correlation": 0.9999721611622974
+      },
+      {
+        "scene": "dos",
+        "reference_rms": 0.15171916782855988,
+        "correlation": 0.9999641221012372
+      },
+      {
+        "scene": "controls",
+        "reference_rms": 0.14288224279880524,
+        "correlation": 0.9999393626935142
+      },
+      {
+        "scene": "graphics",
+        "reference_rms": 0.14582806825637817,
+        "correlation": 0.9999560760402404
+      },
+      {
+        "scene": "correctness",
+        "reference_rms": 0.1474946141242981,
+        "correlation": 0.9999550598730591
+      },
+      {
+        "scene": "frontier",
+        "reference_rms": 0.1476183533668518,
+        "correlation": 0.9999540913791363
+      },
+      {
+        "scene": "closing",
+        "reference_rms": 0.1492113173007965,
+        "correlation": 0.9999479825300313
+      }
+    ],
+    "decode_check": "passed"
+  },
+  "loudness": {
+    "input_i": "-16.03",
+    "input_tp": "-1.46",
+    "input_lra": "3.50"
+  },
+  "narration_source_checks": [
+    {
+      "scene": "opening",
+      "narration_correlation": 0.9991245240024518
+    },
+    {
+      "scene": "backup",
+      "narration_correlation": 0.9996798785037606
+    },
+    {
+      "scene": "platform",
+      "narration_correlation": 0.9996644546133269
+    },
+    {
+      "scene": "loader",
+      "narration_correlation": 0.9998812503728056
+    },
+    {
+      "scene": "first-code",
+      "narration_correlation": 0.99970416142743
+    },
+    {
+      "scene": "driver",
+      "narration_correlation": 0.9997141791598868
+    },
+    {
+      "scene": "boot-route",
+      "narration_correlation": 0.9998486990764301
+    },
+    {
+      "scene": "native",
+      "narration_correlation": 0.9997618138183034
+    },
+    {
+      "scene": "dos",
+      "narration_correlation": 0.9994837023633301
+    },
+    {
+      "scene": "controls",
+      "narration_correlation": 0.9998437923486303
+    },
+    {
+      "scene": "graphics",
+      "narration_correlation": 0.9998463845132455
+    },
+    {
+      "scene": "correctness",
+      "narration_correlation": 0.9995434372786572
+    },
+    {
+      "scene": "frontier",
+      "narration_correlation": 0.9998534009745398
+    },
+    {
+      "scene": "closing",
+      "narration_correlation": 0.9997889505630754
+    }
+  ],
+  "subtitle_cues": 133,
+  "embedded_caption_text_matches_srt": true,
+  "visual_review": "Content and card layouts reviewed in the CPU revision; new evidence/CPU/Shell frames extracted after background edit, full-size CPU and Shell frames inspected with caption rendering",
+  "sources": [
+    {
+      "id": "LYrICpUo6_A",
+      "url": "https://www.youtube.com/watch?v=LYrICpUo6_A",
+      "title": "R36SX game console reverse engineering",
+      "upload_date": "2026-05-27",
+      "sha256": "7e22a78d47ff301d52061d30eab1e15691e494995babd136bfd4d237cc72a12b",
+      "bytes": 16415155,
+      "duration": 94.874
+    },
+    {
+      "id": "MHDpizjIZhw",
+      "url": "https://www.youtube.com/watch?v=MHDpizjIZhw",
+      "title": "R36SX game console additional programs",
+      "upload_date": "2026-05-28",
+      "sha256": "5ea3726400270ce437565b2c1b0fa20b52ec9bddfda03b3b472466f7c2f1646f",
+      "bytes": 38709039,
+      "duration": 236.414
+    },
+    {
+      "id": "ZWJg3XiHGxE",
+      "url": "https://www.youtube.com/watch?v=ZWJg3XiHGxE",
+      "title": "R36SX pico-286 emulator",
+      "upload_date": "2026-05-30",
+      "sha256": "99cb945845d41ad83162b0011def0180d3fcafe8c31769785fd8b7906b6fe9d7",
+      "bytes": 31922195,
+      "duration": 315.254
+    }
+  ],
+  "security_scans": "Defender: no threats in downloaded tools, source media, reused speech packages, PyYAML wheel/extraction, final delivery, and installed skill",
+  "global_skill": {
+    "path": "C:\\Users\\rudol\\.codex\\skills\\narrated-project-video",
+    "quick_validate": "passed",
+    "files": {
+      "SKILL.md": "74344fb933cb95e918b2e30d13c60afafbeaf43eeabea448a83ad3f381fe48d7",
+      "agents/openai.yaml": "4fd8f8e860ad1f7d0954bfaa5f71b3687b488df3aa5d90fc17241fc0d279c218",
+      "references/production.md": "8ecc793eb5c2884d20933a72b3f2156d834e25273966db9bca458946bb111d6f",
+      "scripts/narrate.py": "c594acd46466900ca1410a3be9884a8084e75361516ec144daee3d805efee971",
+      "scripts/verify_video.py": "0dc29c316604f0ea39b891b2983a34459f263b64b2ac5f008ebc2b435ae3032e"
+    },
+    "typography_update": "Explicit shared baselines, boxed-row glyph centering, and review of every card/sidebar variant",
+    "youtube_update": "Previous-upload material inspection, complete upload package, separate timed UTF-8 SRT, links and credits, timeline-derived chapters, thumbnail, metadata validation, and publication-state distinction",
+    "material_location_update": "Default C:/Work/YouTube Videos/<Project>/; ready files in root, working media and source snapshots under materials; explicit user destinations take precedence"
+  },
+  "alignment_revision": {
+    "encoded_audio_identical": true,
+    "audio_packet_hash": "SHA256=96935e1a38e7201d7f45ce203935873c8f2c46443ad1407955404bc72295c6ac",
+    "embedded_subtitles_identical": true,
+    "previous_file_sha256": "184ce2eaa0ee8961333b702e69fdd1f7cd6d3e8c222d3de2bcdd106eb404e59b",
+    "delivery_alias": "C:/Work/YouTube Videos/R36SX/materials/work/delivery/R36SX-From-Stock-Firmware-to-DOS-English-aligned.mp4",
+    "delivery_alias_sha256": "41e5f6594fddf7ff055f51d6cadb51648ea419adb42fd066047bc26cb269eb18",
+    "applies_to_sha256": "41e5f6594fddf7ff055f51d6cadb51648ea419adb42fd066047bc26cb269eb18",
+    "historical_revision": true
+  },
+  "memory_mips_usb_revision": {
+    "changed_scenes": [
+      "platform",
+      "frontier"
+    ],
+    "previous_file_sha256": "41e5f6594fddf7ff055f51d6cadb51648ea419adb42fd066047bc26cb269eb18",
+    "previous_outputs": "C:/Work/YouTube Videos/R36SX/materials/work/revisions/before-memory-note",
+    "delivery_alias": "C:/Work/YouTube Videos/R36SX/materials/work/delivery/R36SX-From-Stock-Firmware-to-DOS-English-revised.mp4",
+    "delivery_alias_sha256": "3e9defeef5ec6a80e3f92c389820f77012e00f76cc6b16365b45327ca6d75ddc",
+    "memory_source": "hardware_info/mem.txt",
+    "memtotal_kib": 43164,
+    "usable_mib": 42.15234375,
+    "router_reference": "https://www.mediatek.com/products/home-networking/mt7628k-n-a",
+    "usb_evidence": "Creator confirmed physical keyboard and flash drive through OTG during this editing session",
+    "original_memory_screenshot_added": false,
+    "meminfo_sha256": "04ce92d34fac64768836aa1c888a3a4a50388bafc08a77862b93b20c1293433e",
+    "historical_revision": true,
+    "applies_to_sha256": "3e9defeef5ec6a80e3f92c389820f77012e00f76cc6b16365b45327ca6d75ddc"
+  },
+  "youtube_package": {
+    "status": "published_public_premiere",
+    "language": "en",
+    "title": "Reverse Engineering the R36SX: From Stock Firmware to DOS",
+    "duration_seconds": 519.2333333333333,
+    "subtitle_cues": 133,
+    "chapters": 14,
+    "description_characters": 3518,
+    "description_utf8_bytes": 3518,
+    "tag_characters": 128,
+    "files": {
+      "English-narration.txt": {
+        "bytes": 7818,
+        "sha256": "6ef9c9c3560e8158c448ffee88ac92b053139b8391e71b8c5a1308aee1198914"
+      },
+      "R36SX-From-Stock-Firmware-to-DOS-English.en.srt": {
+        "bytes": 12457,
+        "sha256": "a73e4b2221097a13ba8cc38ed14eda154c437146c954386b0061c349d8e5c846"
+      },
+      "R36SX-From-Stock-Firmware-to-DOS-English.mp4": {
+        "bytes": 81343183,
+        "sha256": "c9627558d9fd86445d6da35c7f6b9cc05d4e85695e1bad0c4d0766d0088cefa6"
+      },
+      "Thumbnail.png": {
+        "bytes": 332895,
+        "sha256": "bb3d37ffe5528e96f8e75dcd4a95266f67d1bbb137981bbeabf9e688cd8632a7"
+      },
+      "Upload-instructions.txt": {
+        "bytes": 935,
+        "sha256": "d21a8498ada8c7483e2cb06258e1d98a6efc41c78808fd810a6cda56a716df3a"
+      },
+      "YouTube-description-English.txt": {
+        "bytes": 3586,
+        "sha256": "0a742ca63e7d953e7ecfaeb4f9b380507e6435961202a7790d5a382c2ccba411"
+      },
+      "YouTube-tags-English.txt": {
+        "bytes": 134,
+        "sha256": "2301fc024154a74aeab2574e9358070d096b08320e80e620a2f0b8e368b3106a"
+      },
+      "YouTube-title-English.txt": {
+        "bytes": 59,
+        "sha256": "b80ac880db506bb50ff6e84f4b733c475205c55fce6d3317d605f43dca4f6e26"
+      }
+    }
+  },
+  "revision_security_scans": "Microsoft Defender: no threats in the R36SX catalog after the continuous-background revision",
+  "material_locations": {
+    "catalog": "C:/Work/YouTube Videos",
+    "project": "C:/Work/YouTube Videos/R36SX",
+    "work": "C:/Work/YouTube Videos/R36SX/materials/work",
+    "source_snapshot": "C:/Work/YouTube Videos/R36SX/materials/project",
+    "previous_project": "C:/Work/YouTube Videos/Z80-Tester",
+    "media_and_caption_hashes_preserved": true
+  },
+  "cpu_clock_revision": {
+    "changed_scenes": [
+      "platform",
+      "frontier"
+    ],
+    "previous_file_sha256": "3e9defeef5ec6a80e3f92c389820f77012e00f76cc6b16365b45327ca6d75ddc",
+    "previous_outputs": "C:/Work/YouTube Videos/R36SX/materials/work/revisions/before-cpu-clock",
+    "cpu_model": "MIPS 74Kc V4.12",
+    "online_linux_cpus": 1,
+    "clock_source": "Live read-only HC16xx information and control register selectors both 5",
+    "selected_mhz": 1188,
+    "counter_mhz_approx": 594,
+    "rdhwr_ccres": 2,
+    "timebase_limit": "MIPS clocksource shares the CPU counter: timing is a consistency check, not independent physical calibration",
+    "report": "hardware_info/clock_probe/2026-10-17/cpu_clock_report_ef0quf.txt",
+    "report_sha256": "7429e2edc3b2d2a5eb0d592408adf2881c0bcc97ca9f6cb4fad9f6e843b3a7c5",
+    "actual_device_captures": [
+      "assets/device-cpuinfo.png",
+      "assets/device-shell-top.png"
+    ],
+    "new_jenny_scenes": [
+      "platform"
+    ],
+    "reused_jenny_scenes": 13,
+    "screenshot_sources": "assets/device-capture-sources.json",
+    "separate_downclocking_and_arm_discussion_added_to_film": false
+  },
+  "background_revision": {
+    "previous_outputs": "C:/Work/YouTube Videos/R36SX/materials/work/revisions/before-continuous-background",
+    "changed_area": "Shared canvas below y=962; continue the original page gradient",
+    "audio_payload_identical": true,
+    "audio_payload_hash": "SHA256=98945f7f8ce475bef7b2c0fce5d66ea1f0bcc5091e9afd45374f3654997ab149",
+    "subtitles_payload_identical": true,
+    "subtitles_payload_hash": "SHA256=b20426e781bad6d9b502715c70af179db7c22855a197eee522534144755c8b71",
+    "external_srt_identical": true,
+    "background_samples": [
+      {
+        "scene": "backup",
+        "timestamp": 37.71666666666667,
+        "before_strip": [
+          18,
+          30,
+          43
+        ],
+        "after_strip": [
+          18,
+          30,
+          43
+        ]
+      },
+      {
+        "scene": "platform",
+        "timestamp": 85.86666666666667,
+        "before_strip": [
+          18,
+          30,
+          43
+        ],
+        "after_strip": [
+          18,
+          30,
+          43
+        ]
+      },
+      {
+        "scene": "frontier",
+        "timestamp": 467.93333333333334,
+        "before_strip": [
+          18,
+          30,
+          43
+        ],
+        "after_strip": [
+          18,
+          30,
+          43
+        ]
+      }
+    ],
+    "previous_file_sha256": "ec394277f75a2997303da297d44602346119c33523ccb606e8144730f110d71d"
+  },
+  "youtube_publication": {
+    "date": "2026-10-17",
+    "recorded_at_utc": "2026-10-17T17:19:39+00:00",
+    "timezone_context": "Europe/Budapest",
+    "status": "published_public_premiere",
+    "title": "Reverse Engineering the R36SX: From Stock Firmware to DOS",
+    "file": "R36SX-From-Stock-Firmware-to-DOS-English.mp4",
+    "sha256": "c9627558d9fd86445d6da35c7f6b9cc05d4e85695e1bad0c4d0766d0088cefa6",
+    "channel": "Виталий Рудик",
+    "channel_id": "UCYrDbWG9hg4MnPmnujHBfXQ",
+    "current_signed_in_channel_verified": true,
+    "youtube_id": "QDrvjlgEsMA",
+    "youtube_url": "https://youtu.be/QDrvjlgEsMA",
+    "upload_started": true,
+    "files_transmitted": true,
+    "visibility": "public",
+    "premiere_now_checked": true,
+    "premiere_start_as_displayed_in_studio": "2026-10-17 19:18",
+    "premiere_start_timezone_displayed": false,
+    "confirmation": "YouTube Studio displayed Video published, the PREMIERE badge, start time and the share URL.",
+    "checks": {
+      "copyright": "completed_no_issues_found",
+      "community_guidelines": "completed_no_issues_found",
+      "observed_before_publish": true
+    },
+    "metadata": {
+      "description_characters": 3518,
+      "chapter_entries": 14,
+      "tags": 13,
+      "custom_thumbnail": "Thumbnail.png",
+      "language": "English",
+      "timed_english_subtitles": "published",
+      "subtitle_cues": 133,
+      "made_for_kids": false,
+      "paid_promotion": false,
+      "ai_disclosure": true
+    },
+    "evidence": {
+      "screenshot": "materials/YouTube-main-published.jpg",
+      "bytes": 65889,
+      "sha256": "da7d18091e5a831547f0c9d03244b5a389e8c123fe6760dd82fe9b9618bc9db3"
+    },
+    "previous_attempts": [
+      {
+        "date": "2026-10-17",
+        "timezone": "Europe/Budapest",
+        "status": "not_uploaded_browser_tools_unavailable",
+        "title": "Reverse Engineering the R36SX: From Stock Firmware to DOS",
+        "file": "R36SX-From-Stock-Firmware-to-DOS-English.mp4",
+        "sha256": "c9627558d9fd86445d6da35c7f6b9cc05d4e85695e1bad0c4d0766d0088cefa6",
+        "intended_channel": "Виталий Рудик",
+        "channel_id_from_previous_upload": "UCYrDbWG9hg4MnPmnujHBfXQ",
+        "current_signed_in_channel_verified": false,
+        "youtube_id": null,
+        "upload_started": false,
+        "files_transmitted": false,
+        "error": "failed to write kernel assets: The system cannot find the path specified (os error 3)",
+        "recovery_attempts": [
+          "cua_repl reset and fresh getState: same error",
+          "node_repl reset and fresh @oai/sky initialization: same error"
+        ],
+        "resume": "Restore the desktop browser/computer-use runtime, verify the signed-in channel, then upload the existing verified package with description, thumbnail, English language and timed SRT."
+      },
+      {
+        "date": "2026-10-17",
+        "status": "studio_client_error_before_video_id",
+        "detail": "First upload attempt failed after a contenteditable edit. Studio showed an unexpected processing error; no new video row or video ID was created. Retried the unchanged MP4 and used native paste for title and description."
+      }
+    ]
+  }
+}

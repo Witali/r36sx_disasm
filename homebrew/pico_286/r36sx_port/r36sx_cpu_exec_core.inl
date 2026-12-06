@@ -48,23 +48,74 @@
 #define R36SX_CPU_CORE_SHIFT_COUNT(count) ((uint8_t)(count))
 #endif
 
+/* Keep fixed-16 cores free of 386 target-width/protection work. Short Jcc
+ * still has an operand-size attribute even though its displacement is byte. */
+#if R36SX_CPU_CORE_FIXED_16BIT
+#define R36SX_CPU_CORE_JCC_REL8(delta) r36sx_cpu_add_ip(delta)
+#else
+#define R36SX_CPU_CORE_JCC_REL8(delta) \
+    r36sx_cpu_near_jump(CPU_IP + (uint32_t)(int32_t)(delta), \
+                         operandSizeOverride, firstip)
+#endif
+
 static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
     static uint32_t firstip;
     static bool was_TF;
     uint32_t loopcount = 0;
 
+#if !R36SX_CPU_CORE_8086_ONLY
+    r36sx_cpu_instruction_escape_t escape;
+    r36sx_cpu_instruction_escape_t *const previous_escape =
+        r36sx_cpu_instruction_escape;
+    const uint8_t saved_suppression = r36sx_debug_suppress_watchpoints;
+    const uint8_t saved_delivery_depth = r36sx_cpu_exception_delivery_depth;
+    const uint8_t saved_delivery_vector = r36sx_cpu_exception_delivery_vector;
+    const uint8_t saved_abort_depth = r36sx_cpu_exception_abort_delivery_depth;
+    escape.loopcount = &loopcount;
+    r36sx_cpu_instruction_escape = &escape;
+    if (setjmp(escape.target)) {
+        /*
+         * The handler is already installed. Skip the interrupted opcode and
+         * its debug-trap epilogue. A nested delivery must also abandon every
+         * older delivery frame, not resume pushing onto the new handler stack.
+         * Reassign loopcount: non-volatile locals modified since setjmp cannot
+         * be read after longjmp (C11 7.13.2.1).
+         */
+        loopcount = r36sx_cpu_aborted_loopcount + 1u;
+        was_TF = false;
+        r36sx_debug_pending_dr6_hits = 0;
+        r36sx_debug_suppress_watchpoints = saved_suppression;
+        r36sx_cpu_exception_delivery_depth = saved_delivery_depth;
+        r36sx_cpu_exception_delivery_vector = saved_delivery_vector;
+        r36sx_cpu_exception_abort_delivery_depth = saved_abort_depth;
+    }
+    if (r36sx_cpu_triple_fault_latched) {
+        goto r36sx_exec_done;
+    }
+#endif
+
     //counterticks = (uint64_t) ( (double) timerfreq / (double) 65536.0);
     //tickssource();
-    for (loopcount = 0; loopcount < execloops; loopcount++) {
+    for (; loopcount < execloops; loopcount++) {
         uint8_t maskable_irq_shadowed = r36sx_cpu_maskable_interrupt_shadow;
         if (unlikely(hltstate)) {
             if (unlikely(ifl && !maskable_irq_shadowed &&
                          r36sx_cpu_pending_maskable_irq())) {
+#if R36SX_DEBUG_PM_DIAG
+                static uint32_t hlt_wake_logs;
+                if (hlt_wake_logs < 16u) {
+                    hlt_wake_logs++;
+                    r36sx_pico286_debug_log(
+                        "[CPU] HLT wake cs:eip=%04X:%08lX ss:sp=%04X:%08lX flags=%08lX",
+                        CPU_CS, (unsigned long)CPU_IP, CPU_SS,
+                        (unsigned long)r36sx_cpu_stack_pointer_value(),
+                        (unsigned long)makeflagsdword());
+                }
+#endif
                 hltstate = 0;
                 intcall86(nextintr());
             } else {
-                r36sx_app_stats_record_x86(loopcount);
-                return;
+                goto r36sx_exec_done;
             }
         } else if (unlikely(ifl && !maskable_irq_shadowed &&
                             r36sx_cpu_pending_maskable_irq())) {
@@ -94,12 +145,15 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
         r36sx_cpu_exception_pending = 0u;
         register uint8_t opcode;
 
+        if (unlikely(r36sx_cpu_debug_host_breakpoints_active &&
+                     r36sx_cpu_debug_host_breakpoint_check(firstip))) {
+            goto r36sx_exec_done;
+        }
 #if R36SX_CPU_CORE_HAS_386_DEBUG_REGS
         if (unlikely(r36sx_cpu_debug_check_execute_breakpoint(firstip))) {
             continue;
         }
 #endif
-
         while (!docontinue) {
             ///         CPU_CS &= 0xFFFF;
             ///         CPU_IP &= 0xFFFF;
@@ -232,6 +286,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
         register uint8_t oper1b;
         register uint8_t oper2b;
 #if R36SX_CPU_CORE_HAS_386_EXTENDED_OPS
+        r36sx_cpu_rep_compare_begin(opcode, firstip);
         if (R36SX_CPU_CORE_OPERAND_SIZE_OVERRIDE &&
             r36sx_cpu_exec_operand32_opcode(opcode, firstip, execloops,
                                             &loopcount, tf || was_TF)) {
@@ -1670,25 +1725,25 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     r36sx_cpu_invalid_opcode(firstip);
                     break;
                 }
-                if (reptype && (CPU_CX == 0)) {
+                if (reptype && (r36sx_rep_get_count() == 0)) {
                     break;
                 }
                 if (!r36sx_cpu_require_io_permission(CPU_DX, 1u, firstip)) {
                     break;
                 }
 
-                putmem8(CPU_ES, CPU_DI, portin(CPU_DX));
-                if (df) {
-                    CPU_DI = CPU_DI - 1;
-                } else {
-                    CPU_DI = CPU_DI + 1;
-                }
+                /* Address size selects (E)DI and (E)CX independently of
+                 * the I/O operand width (Intel 80386 INS and REP). */
+                putmem8(CPU_ES, r36sx_dst_index(), portin(CPU_DX));
+                r36sx_set_dst_index(df ? r36sx_dst_index() - 1u :
+                                        r36sx_dst_index() + 1u);
 
                 if (reptype) {
-                    CPU_CX = CPU_CX - 1;
+                    r36sx_rep_set_count(r36sx_rep_get_count() - 1u);
                 }
 
-                if (!reptype) {
+                /* The final #DB trap must point after the REP instruction. */
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -1704,25 +1759,22 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     r36sx_cpu_invalid_opcode(firstip);
                     break;
                 }
-                if (reptype && (CPU_CX == 0)) {
+                if (reptype && (r36sx_rep_get_count() == 0)) {
                     break;
                 }
                 if (!r36sx_cpu_require_io_permission(CPU_DX, 2u, firstip)) {
                     break;
                 }
 
-                putmem16(CPU_ES, CPU_DI, portin16(CPU_DX));
-                if (df) {
-                    CPU_DI = CPU_DI - 2;
-                } else {
-                    CPU_DI = CPU_DI + 2;
-                }
+                putmem16(CPU_ES, r36sx_dst_index(), portin16(CPU_DX));
+                r36sx_set_dst_index(df ? r36sx_dst_index() - 2u :
+                                        r36sx_dst_index() + 2u);
 
                 if (reptype) {
-                    CPU_CX = CPU_CX - 1;
+                    r36sx_rep_set_count(r36sx_rep_get_count() - 1u);
                 }
 
-                if (!reptype) {
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -1738,25 +1790,23 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     r36sx_cpu_invalid_opcode(firstip);
                     break;
                 }
-                if (reptype && (CPU_CX == 0)) {
+                if (reptype && (r36sx_rep_get_count() == 0)) {
                     break;
                 }
                 if (!r36sx_cpu_require_io_permission(CPU_DX, 1u, firstip)) {
                     break;
                 }
 
-                portout(CPU_DX, getmem8(useseg, CPU_SI));
-                if (df) {
-                    CPU_SI = CPU_SI - 1;
-                } else {
-                    CPU_SI = CPU_SI + 1;
-                }
+                /* OUTS honors a source override; INS always writes ES. */
+                portout(CPU_DX, getmem8(useseg, r36sx_src_index()));
+                r36sx_set_src_index(df ? r36sx_src_index() - 1u :
+                                        r36sx_src_index() + 1u);
 
                 if (reptype) {
-                    CPU_CX = CPU_CX - 1;
+                    r36sx_rep_set_count(r36sx_rep_get_count() - 1u);
                 }
 
-                if (!reptype) {
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -1772,25 +1822,22 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     r36sx_cpu_invalid_opcode(firstip);
                     break;
                 }
-                if (reptype && (CPU_CX == 0)) {
+                if (reptype && (r36sx_rep_get_count() == 0)) {
                     break;
                 }
                 if (!r36sx_cpu_require_io_permission(CPU_DX, 2u, firstip)) {
                     break;
                 }
 
-                portout16(CPU_DX, getmem16(useseg, CPU_SI));
-                if (df) {
-                    CPU_SI = CPU_SI - 2;
-                } else {
-                    CPU_SI = CPU_SI + 2;
-                }
+                portout16(CPU_DX, getmem16(useseg, r36sx_src_index()));
+                r36sx_set_src_index(df ? r36sx_src_index() - 2u :
+                                        r36sx_src_index() + 2u);
 
                 if (reptype) {
-                    CPU_CX = CPU_CX - 1;
+                    r36sx_rep_set_count(r36sx_rep_get_count() - 1u);
                 }
 
-                if (!reptype) {
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -1806,7 +1853,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (of) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1818,7 +1865,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (!of) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1830,7 +1877,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (cf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1842,7 +1889,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (!cf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1854,7 +1901,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (zf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1866,7 +1913,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (!zf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1878,7 +1925,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (cf || zf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1890,7 +1937,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (!cf && !zf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1902,7 +1949,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (sf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1914,7 +1961,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (!sf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1926,7 +1973,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (pf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1938,7 +1985,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (!pf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1950,7 +1997,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (sf != of) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1962,7 +2009,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if (sf == of) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1974,7 +2021,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 temp16 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
                 if ((sf != of) || zf) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -1988,7 +2035,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 if (!
                     zf && (sf
                            == of)) {
-                    r36sx_cpu_add_ip((int16_t)temp16);
+                    R36SX_CPU_CORE_JCC_REL8((int16_t)temp16);
                 }
                 break;
 
@@ -2131,12 +2178,20 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
 #endif
                 /* 86 XCHG Gb Eb */
                 modregrm();
-
+                if (!R36SX_CPU_CORE_8086_ONLY && r36sx_cpu_exception_is_pending()) {
+                    break;
+                }
                 oper1b = getreg8(reg);
-                putreg8(reg, readrm8(rm)
-                );
-                writerm8(rm, oper1b
-                );
+                oper2b = readrm8(rm);
+                if (!R36SX_CPU_CORE_8086_ONLY && r36sx_cpu_exception_is_pending()) {
+                    break;
+                }
+                /* Keep address-register bytes unchanged until the memory write. */
+                writerm8(rm, oper1b);
+                if (!R36SX_CPU_CORE_8086_ONLY && r36sx_cpu_exception_is_pending()) {
+                    break;
+                }
+                putreg8(reg, oper2b);
                 break;
 
             case 0x87:
@@ -2145,12 +2200,20 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
 #endif
                 /* 87 XCHG Gv Ev */
                 modregrm();
-
+                if (!R36SX_CPU_CORE_8086_ONLY && r36sx_cpu_exception_is_pending()) {
+                    break;
+                }
                 oper1 = getreg16(reg);
-                putreg16(reg, readrm16(rm)
-                );
-                writerm16(rm, oper1
-                );
+                oper2 = readrm16(rm);
+                if (!R36SX_CPU_CORE_8086_ONLY && r36sx_cpu_exception_is_pending()) {
+                    break;
+                }
+                /* BX/BP/SI/DI may also determine the r/m operand's address. */
+                writerm16(rm, oper1);
+                if (!R36SX_CPU_CORE_8086_ONLY && r36sx_cpu_exception_is_pending()) {
+                    break;
+                }
+                putreg16(reg, oper2);
                 break;
 
             case 0x88:
@@ -2263,8 +2326,11 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     break;
                 }
 
-                writerm16(rm, pop()
-                );
+#if R36SX_CPU_CORE_FIXED_16BIT
+                writerm16(rm, pop());
+#else
+                r36sx_cpu_pop_rm386(rm, 0);
+#endif
                 break;
 
             case 0x90:
@@ -2377,7 +2443,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 StepIP(2);
                 oper2 = getmem16(CPU_CS, CPU_IP);
                 StepIP(2);
-                if (r36sx_cpu_protected_enabled()) {
+                if (r36sx_cpu_native_protected_enabled()) {
                     r36sx_cpu_protected_far_call(oper2, oper1, 0, firstip);
                     break;
                 }
@@ -2499,7 +2565,10 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                             : r36sx_rep_batch_count(r36sx_rep_get_count(),
                                                     loopcount, execloops);
                     r36sx_rep_movsb(batch);
+#if R36SX_CPU_CORE_FIXED_16BIT
+                    /* The generic 386 helper commits count per element. */
                     r36sx_rep_set_count(r36sx_rep_get_count() - batch);
+#endif
                     loopcount += batch - 1u;
                     if (r36sx_rep_get_count() != 0) {
                         r36sx_cpu_set_ip(firstip);
@@ -2526,7 +2595,9 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                             : r36sx_rep_batch_count(r36sx_rep_get_count(),
                                                     loopcount, execloops);
                     r36sx_rep_movsw(batch);
+#if R36SX_CPU_CORE_FIXED_16BIT
                     r36sx_rep_set_count(r36sx_rep_get_count() - batch);
+#endif
                     loopcount += batch - 1u;
                     if (r36sx_rep_get_count() != 0) {
                         r36sx_cpu_set_ip(firstip);
@@ -2567,7 +2638,9 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     break;
                 }
 
-                if (!reptype) {
+                /* Count exhaustion retires REP here: a final #DB trap must
+                 * save the following IP, not restart an empty iteration. */
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -2606,7 +2679,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     break;
                 }
 
-                if (!reptype) {
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -2653,7 +2726,9 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                             : r36sx_rep_batch_count(r36sx_rep_get_count(),
                                                     loopcount, execloops);
                     r36sx_rep_stosb(batch);
+#if R36SX_CPU_CORE_FIXED_16BIT
                     r36sx_rep_set_count(r36sx_rep_get_count() - batch);
+#endif
                     loopcount += batch - 1u;
                     if (r36sx_rep_get_count() != 0) {
                         r36sx_cpu_set_ip(firstip);
@@ -2680,7 +2755,9 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                             : r36sx_rep_batch_count(r36sx_rep_get_count(),
                                                     loopcount, execloops);
                     r36sx_rep_stosw(batch);
+#if R36SX_CPU_CORE_FIXED_16BIT
                     r36sx_rep_set_count(r36sx_rep_get_count() - batch);
+#endif
                     loopcount += batch - 1u;
                     if (r36sx_rep_get_count() != 0) {
                         r36sx_cpu_set_ip(firstip);
@@ -2710,7 +2787,8 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     r36sx_rep_set_count(r36sx_rep_get_count() - 1);
                 }
 
-                if (!reptype) {
+                /* Match MOVS/STOS: only an unfinished REP rewinds IP. */
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -2737,7 +2815,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     r36sx_rep_set_count(r36sx_rep_get_count() - 1);
                 }
 
-                if (!reptype) {
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -2772,7 +2850,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     break;
                 }
 
-                if (!reptype) {
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -2808,7 +2886,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                     break;
                 }
 
-                if (!reptype) {
+                if (!reptype || r36sx_rep_get_count() == 0) {
                     break;
                 }
 
@@ -3529,7 +3607,12 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 /* E9 JMP Jv */
                 oper1 = getmem16(CPU_CS, CPU_IP);
                 StepIP(2);
+#if R36SX_CPU_CORE_FIXED_16BIT
                 r36sx_cpu_add_ip((int16_t)oper1);
+#else
+                r36sx_cpu_near_jump(CPU_IP + (uint32_t)(int32_t)(int16_t)oper1,
+                                     0, firstip);
+#endif
                 break;
 
             case 0xEA:
@@ -3541,7 +3624,7 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 StepIP(2);
                 oper2 = getmem16(CPU_CS, CPU_IP);
                 StepIP(2);
-                if (r36sx_cpu_protected_enabled()) {
+                if (r36sx_cpu_native_protected_enabled()) {
                     r36sx_cpu_protected_far_jump(oper2, oper1, firstip);
                     break;
                 }
@@ -3556,7 +3639,14 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 /* EB JMP Jb */
                 oper1 = signext(getmem8(CPU_CS, CPU_IP));
                 StepIP(1);
+#if R36SX_CPU_CORE_FIXED_16BIT
                 r36sx_cpu_add_ip((int16_t)oper1);
+#else
+                /* Even the short form uses operand size for target width;
+                 * its signed displacement stays eight bits. */
+                r36sx_cpu_near_jump(CPU_IP + (uint32_t)(int32_t)(int16_t)oper1,
+                                     operandSizeOverride, firstip);
+#endif
                 break;
 
             case 0xEC:
@@ -3626,8 +3716,23 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 if (!r36sx_cpu_require_cpl0(firstip)) {
                     break;
                 }
+                /* HLT returns before the common epilogue; finish STI's one-instruction IRQ shadow here. */
+                r36sx_cpu_maskable_interrupt_shadow = 0u;
+#if R36SX_DEBUG_PM_DIAG
+                static uint32_t hlt_enter_logs;
+                if (hlt_enter_logs < 16u) {
+                    hlt_enter_logs++;
+                    r36sx_pico286_debug_log(
+                        "[CPU] HLT enter from=%04X:%08lX next=%04X:%08lX ss:sp=%04X:%08lX flags=%08lX",
+                        CPU_CS, (unsigned long)firstip, CPU_CS,
+                        (unsigned long)CPU_IP, CPU_SS,
+                        (unsigned long)r36sx_cpu_stack_pointer_value(),
+                        (unsigned long)makeflagsdword());
+                }
+#endif
                 hltstate = 1;
-                return;
+                loopcount++;
+                goto r36sx_exec_done;
 
             case 0xF5:
 #if R36SX_CPU_CORE_COMPUTED_GOTO
@@ -3843,6 +3948,12 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
                 }
 
                 oper1 = readrm16(rm);
+#if !R36SX_CPU_CORE_FIXED_16BIT
+                if (reg == 4) { /* JMP r/m16 clears the complete upper EIP. */
+                    r36sx_cpu_near_jump(oper1, 0, firstip);
+                    break;
+                }
+#endif
                 op_grp5(firstip);
                 break;
 
@@ -3862,6 +3973,10 @@ static void __not_in_flash() R36SX_CPU_EXEC_CORE_NAME(uint32_t execloops) {
         }
 #if R36SX_CPU_CORE_HAS_386_EXTENDED_OPS
 r36sx_opcode_done:
+        if (r36sx_rep_compare.active &&
+            (CPU_IP != firstip || !r36sx_rep_get_count())) {
+            r36sx_rep_compare.active = 0u;
+        }
 #endif
         if (unlikely(r36sx_cpu_maskable_interrupt_shadow != 0u)) {
             r36sx_cpu_maskable_interrupt_shadow--;
@@ -3887,10 +4002,15 @@ r36sx_opcode_done:
         }
 #endif
     }
+r36sx_exec_done:
+#if !R36SX_CPU_CORE_8086_ONLY
+    r36sx_cpu_instruction_escape = previous_escape;
+#endif
     r36sx_app_stats_record_x86(loopcount);
 }
 
 #undef R36SX_CPU_CORE_SHIFT_COUNT
+#undef R36SX_CPU_CORE_JCC_REL8
 #ifdef R36SX_CPU_CORE_LIMIT_SHIFT_COUNT_DEFAULTED
 #undef R36SX_CPU_CORE_LIMIT_SHIFT_COUNT_DEFAULTED
 #undef R36SX_CPU_CORE_LIMIT_SHIFT_COUNT

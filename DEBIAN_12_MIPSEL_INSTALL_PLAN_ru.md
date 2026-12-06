@@ -138,11 +138,13 @@ sudo mkfs.ext4 -L R36SXROOT /dev/sdX2
 
 Монтируем и копируем текущую SD-структуру:
 
+Из корня репозитория в WSL:
+
 ```sh
 sudo mkdir -p /mnt/r36sx-boot /mnt/r36sx-root
 sudo mount /dev/sdX1 /mnt/r36sx-boot
 sudo mount /dev/sdX2 /mnt/r36sx-root
-sudo rsync -a --info=progress2 /mnt/c/Work/r36sx_disasm/disk_image/ /mnt/r36sx-boot/
+sudo rsync -a --info=progress2 disk_image/ /mnt/r36sx-boot/
 sync
 ```
 

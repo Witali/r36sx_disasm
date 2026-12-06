@@ -1,5 +1,2518 @@
 # pico-286 Build Log
 
+## 2026-09-27 Cygwin MinGW build verified at 5dc93570
+
+Rebuilt the requested native Windows variant using the existing compiler
+selection from `08acb110`. `-Compiler MinGW` invokes Cygwin's
+`x86_64-w64-mingw32-gcc/g++`; MSVC remains the default. No duplicate backend
+or compiler-selection change was necessary. The build includes the current
+uncommitted LOOP/JCXZ CPU edits, with build identity `5dc93570`, dirty=1.
+Those CPU/test edits and the user's patch config were not modified or staged
+as part of this compiler verification.
+
+Commands from the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/test386.bin
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/test286.bin
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-5dc93570-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-5dc93570-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+Copy-Item homebrew/pico_286/build/pico_286_win_mingw.exe patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win_mingw.exe -Force
+```
+
+GCC 14.4.0 completed successfully with `-O2 -g -fno-strict-aliasing`, static
+GCC/C++ support libraries and computed-goto dispatch. Existing warnings
+remain; this was not a warning-cleanup pass. Defender reported no threats
+in the EXE or either test ROM. No downloads or MIPS rebuild were needed.
+Build output is in patch `diagnostics/build-mingw-5dc93570.log`.
+
+`objdump -p` reports `pei-x86-64` with imports from dbghelp, GDI32, KERNEL32,
+msvcrt, USER32 and WINMM only: no Cygwin or extra MinGW runtime DLLs. This
+matches the cross-compiler/native-target distinction in the
+[official Cygwin FAQ, section 6.13](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin).
+
+Both smoke tests reached POST `80:FF`, returned register state and produced
+a 640x480 RGB565 framebuffer. test386's frame was nonblank and its EE output
+SHA256 matched the earlier compiler runs:
+`F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+test286 reports through ports, so a blank frame is allowed. These checks
+verify build/runtime operation, not complete instruction conformance.
+Test diagnostics are under `diagnostics/compiler-cygwin-5dc93570-{386,286}/`.
+
+Artifact: `homebrew/pico_286/build/pico_286_win_mingw.exe`, 3,319,738 bytes,
+SHA256 `9C8C3C781DC4B24B87A19B83AD91242B482C2700C083FC8599E152626AAC8FCD`.
+Copied under the same filename to the active patch, leaving its MSVC EXE
+unchanged. The restored build config retains SHA256
+`240420870457D4F65F4EAA29CB8031E56228EA721824DEC54F76615CF430DD3E`;
+the untouched patch config retains SHA256
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`.
+
+## 2026-09-27 Wait for compiler-smoke process shutdown
+
+Fixed `tests/smoke_windows_build.ps1` cleanup independently of the Jcc CPU
+change. After the graceful-close timeout, `Stop-Process` could return before
+the emulator released `test386-ee-output.txt`; the immediate `Get-FileHash`
+then failed with a sharing violation even though POST FF and the framebuffer
+checks had passed. Observed with both MSVC and GCC, tags
+`jcc-general-msvc` / `jcc-general-mingw`; delayed reads returned the expected
+SHA256 `f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+
+The runner now performs a bounded `WaitForExit(5000)` after termination,
+before reading results or launching another ROM. It still closes only the
+process it created. Config restoration is in a nested `finally` so a cleanup
+exception cannot skip it. No arbitrary sleep or sharing-error suppression
+was added. Microsoft documents asynchronous termination and the need to wait:
+[Process.Kill](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.process.kill),
+[Process.WaitForExit](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.process.waitforexit).
+
+Verification used the already scanned Jcc EXEs/ROMs listed below; no rebuild
+or binary change was needed. `smoke_windows_build.ps1 -Exe <each EXE>` passes
+with tags `jcc-general-msvc-wait` / `jcc-general-mingw-wait`, and both final
+hashes match the above value. GCC test286 passes with tag `jcc-286-mingw`.
+`test_cpu386_jcc.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe
+-Tag jcc-cleanup -Phase 0 -VerifyOracle` passes all 8192 cases and rejects
+the exact negative oracle, exercising failure cleanup too. Build config hash
+is restored to `240420870457d4f65f4eaa29cb8031e56228ea721824dec54f76615cf430dd3e`;
+the patch config is unchanged. A deliberately stuck shutdown was not injected.
+
+## 2026-09-27 Jcc operand-size targets and conditional limit checks
+
+Further partial X86-11/12 fix: all sixteen short/near Jcc forms now use
+operand size, not CS.D, for taken-target truncation and validate CS.limit
+before committing EIP. Not-taken branches preserve sequential EIP and do
+not test their unused target. Displacement fetch still happens regardless
+of the condition. The fixed-16-bit 8086/286 implementations are unchanged.
+Authority: Intel 80386 PRM Jcc, 9.1/9.8 and 12.3; cross-check AMD APM vol.3
+rev.3.19 pp.180-183. Links, the Intel HTML JLE transcription caveat, test
+decoding and remaining scope are recorded in `tests/README.md`.
+
+Added `tests/cpu386_jcc.asm` / `test_cpu386_jcc.ps1`: thirteen independently
+assembled 8192-case phases (106496 total), 172032 checked #DB traps and
+24576 checked #GP/#PF faults. NASM derives the condition truth table; guest
+code checks target/fall-through EIP, following-NOP retirement, flags, GPRs,
+selectors, SS:ESP, CR2, DR6 and canaries. An intentionally wrong expected
+not-taken EIP tests the checker itself. During fixture development, changed
+`JCC_PHASE%10` to `JCC_PHASE % 10` because NASM parsed `%10` as a macro
+parameter; that assembly failure was not counted as a test run.
+
+The pre-fix MSVC EXE (SHA256
+`165be4b621c2c9655be220d1e5e3f0e9a4f19361b98e43f9033f4b3f96b25dd8`)
+fails `-Phase 2` at case 401h: saved EIP=1040h instead of 11040h.
+`-Phase 6` fails at case 1: #DB (1) instead of #GP (13). Baseline tags
+are `jcc-before-width-02` and `jcc-before-limit-06`; evidence lives under
+patch `diagnostics/compiler-<Tag>/pico_286.log`.
+
+Build/test commands (repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_jcc.ps1 -Tag jcc-msvc -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_jcc.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag jcc-mingw -VerifyOracle
+```
+
+Both compilers pass all thirteen phases and reject the deliberately incorrect
+first EIP (1003h instead of 1002h). Regressions also pass with each EXE:
+`test_cpu386_near_jmp.ps1` (3136 cases), `test_cpu386_faults.ps1` (42),
+`test_cpu386_string_traps.ps1` (1128), `test_cpu386_io_strings.ps1` (2496),
+and the far-transfer ROM (1152). Tags are
+`jcc-{near-jmp,faults,string-traps,io-strings,far}-{msvc,mingw}`. The far ROM
+was assembled with NASM `-f bin`, scanned and run through
+`smoke_windows_build.ps1 -Rom homebrew/pico_286/build/cpu386_far.bin
+-Seconds 120 -SuccessMessage 'CPU386 FAR PASS cases=1152'`.
+
+General test386 reaches POST FF with unchanged EE-output SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+Both initial general runs hit a host script sharing violation while hashing
+that file immediately after process termination, not a guest failure; a
+later read confirmed the same hash. The cleanup race is fixed separately.
+Both repeated general runs pass completely, tags `jcc-general-{msvc,mingw}-wait`.
+test286 also passes with both EXEs via `smoke_windows_build.ps1 -CpuModel
+80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS'
+-AllowBlankFrame`, tags `jcc-286-{msvc,mingw}`. The shared runner cleanup
+was additionally checked by rerunning Jcc phase 00 plus its negative oracle
+(`-Tag jcc-cleanup -Phase 0 -VerifyOracle`) on GCC.
+
+Builds use HEAD `300ffc8` plus this change (`dirty=1`): MSVC 14.51
+`/O2 /MT /Zi`, switch dispatch; Cygwin MinGW-w64 GCC 14.4.0 `-O2 -g
+-static`, computed goto. Existing warnings remain. Build logs:
+patch `diagnostics/build-jcc-{msvc,mingw}.log`. Defender scans of both EXEs
+reported no threats; the runner scans each generated ROM before execution.
+MinGW `objdump -p` confirms `pei-x86-64` and imports only dbghelp, GDI32,
+KERNEL32, msvcrt, USER32 and WINMM, with no Cygwin/GCC runtime DLL.
+
+Artifacts under `homebrew/pico_286/build`:
+
+| Artifact | Format / bytes | SHA256 |
+| --- | --- | --- |
+| `pico_286_win.exe` | Windows x86-64 PE, 835072 | `7917ad6ade0ca4e01ba46fc9c00a71549631464694d35544481165dbe4de48ba` |
+| `pico_286_win_mingw.exe` | Windows x86-64 PE, 3319737 | `dc6d44c4281be53728e4c023e61f46b7f509c5ded6beeb49541ad333dd64d29e` |
+| `pico_286_win.pdb` | MSVC symbols, 8249344 | `6fdf5652b36c623839720df7bd1cddddcdcef3c9c9a195884421e90d7141f205c` |
+| `cpu386_jcc_00.bin` | Raw reset ROM, 65536 | `7b47b1504b4e25261ddde8470b4dfda8c86e6dbe2ece4d7b91a17145811e9741` |
+| `cpu386_jcc_01.bin` | Raw reset ROM, 65536 | `0fc40d9e90b0a7fbc38a0921d0f31c76bd13306d5abb0532b865e76c203fb72b` |
+| `cpu386_jcc_02.bin` | Raw reset ROM, 65536 | `5738e849be0b2f9d33cd81b2b9dfe57fe8fa4598e7916ef9822266c12441bec1` |
+| `cpu386_jcc_03.bin` | Raw reset ROM, 65536 | `7c4d2d16fb5b492a57ae4e7730841a7de86d26cc53053c3fd728e51efdbcc6ea` |
+| `cpu386_jcc_04.bin` | Raw reset ROM, 65536 | `eb5df455fcee726e8d9d512393ee1664629a71ace74ef0b6fe224fed2106f685` |
+| `cpu386_jcc_05.bin` | Raw reset ROM, 65536 | `d0cc431cf1e90a7e3407b80b084326f6645e31053d7f21d564a392aa356bab09` |
+| `cpu386_jcc_06.bin` | Raw reset ROM, 65536 | `d171cd2d0c9fa70348263cc9f0e56e8cc011dcbcd59e58465260f5ff59fabc49` |
+| `cpu386_jcc_07.bin` | Raw reset ROM, 65536 | `d73a8756b37a686f532647e874e36b948ac6206a694c725bd3137251564294eb` |
+| `cpu386_jcc_08.bin` | Raw reset ROM, 65536 | `4bae79c33f5718dac44f17347b9b22e80ac4a6368a360fc5ee43b355e1693b8d` |
+| `cpu386_jcc_09.bin` | Raw reset ROM, 65536 | `dd80061e76e3f281ff24af02f2398fbd5f1ddf214c6ab362003954c38f1fbfa5` |
+| `cpu386_jcc_10.bin` | Raw reset ROM, 65536 | `f35d3343a575a281fafe349a6515e9bde0027855d886da088f2869660637c0ed` |
+| `cpu386_jcc_11.bin` | Raw reset ROM, 65536 | `1c4311b543d39bec131eec8f236291a4aed2d8e2205090aa09dce6ed58d93e2b` |
+| `cpu386_jcc_12.bin` | Raw reset ROM, 65536 | `28c91732c2615932da69a71d2a8576165041a9cb9b2044138635f3ad6965405d` |
+| `cpu386_jcc_bad_oracle.bin` | Deliberately failing ROM, 65536 | `0302a460c050f0d27324eeae9f0e86a18fbf736cd22e918de6d1d7d45eba46a1` |
+
+Copied both verified EXEs and the MSVC PDB to the active patch directory;
+all copy hashes match. No guest disk was attached/modified, no downloads
+were needed, and no MIPS binary was rebuilt. Build config was restored
+(SHA256 `240420870457d4f65f4eaa29cb8031e56228ea721824dec54f76615cf430dd3e`).
+The user's patch config is unchanged
+(`36d271c00d8e13f434233865363f832f3653d56fe07184fd418a20cb0e6517cc`).
+Real/v86, further fetch/priority/prefix cases and CALL/RET/LOOP/JCXZ remain
+open; this is not complete 386 instruction conformance.
+
+## 2026-09-27 Near JMP widths, code limits and target fetch
+
+Made concrete progress on X86-11/12 without closing the remaining transfer
+families. Protected 386 EIP now retains its high bits independently of CS.D,
+including sequential advancement and exception restart. The near-JMP paths
+truncate by operand size before validating cached CS.limit and committing
+EIP. They do not translate/prefetch the destination. The specialized 8086/286
+cores and real/v86 handling remain unchanged; the old relative-transfer
+helper explicitly retains its prior behavior for CALL/Jcc/LOOP until those
+families receive their own target-size/limit tests.
+
+References: Intel 80386 PRM JMP, 2.3.4.3, 16.1, 9.1/9.8 and 12.3; AMD APM
+volume 3 revision 3.19, JMP (Near), pp.185-186. Vendor-authored manual links
+and precise coverage/limitations are in `tests/README.md`.
+
+Added `cpu386_near_jmp.asm` / `test_cpu386_near_jmp.ps1`: 3136 CPL3 cases,
+4704 checked #DB traps and 784 checked #GP/#PF faults. The final ROM fails
+on the pre-fix GCC EXE (SHA256
+`45e27bbccb99caacb6973ac002dd02420cd37bf19b80944c2f879aced7de7dc3`)
+at case 448: got saved EIP=1001h, expected 1040h, after losing high EIP on
+entry to D=0 code at 11000h. Evidence: patch
+`diagnostics/compiler-near-jmp-final-before/pico_286.log`.
+An earlier MSVC baseline run produced the same failure. During fixture
+development, corrected diagnostics to the existing private ASCII port 191h
+and made the printer independent of guest DF. A development POST FF without
+the exact pass message was rejected, not counted as success.
+
+Final build/test commands (repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_near_jmp.ps1 -Tag near-jmp-msvc-final -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_near_jmp.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag near-jmp-mingw-final -VerifyOracle
+```
+
+Both compilers pass every case and reject the deliberately wrong first EIP
+(1041h instead of 1040h). Rerun regression scripts `test_cpu386_faults.ps1`
+(42 cases), `test_cpu386_string_traps.ps1` (1128 cases) and
+`test_cpu386_io_strings.ps1` (2496 cases) with each EXE; all pass.
+Tags are `near-jmp-{faults,string_traps,io_strings}-{msvc,mingw}`.
+Also assembled `cpu386_far.asm` with the local NASM `-f bin`, scanned it and
+used `smoke_windows_build.ps1 -Rom homebrew/pico_286/build/cpu386_far.bin
+-SuccessMessage 'CPU386 FAR PASS cases=1152'`; both EXEs pass, tags
+`near-jmp-far-{msvc,mingw}`. Default test386 and test286 (`-CpuModel 80286
+-Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS'
+-AllowBlankFrame`) pass via the smoke runner, tags `near-jmp-general-*`
+and `near-jmp-286-*`. test386 EE output remains SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+
+Builds use `51cdc96d1a0e` plus this source change (`dirty=1`): MSVC 14.51
+`/O2 /MT /Zi`, switch dispatch; Cygwin MinGW-w64 GCC 14.4.0 `-O2 -g
+-static`, computed goto. Existing warnings remain. Full build logs are in
+patch `diagnostics/build-near-jmp-{msvc,mingw}-final.log`; runtime evidence
+is under `diagnostics/compiler-<Tag>/`. No downloads or MIPS build.
+Defender scans of both final EXEs and generated ROMs reported no threats.
+
+Final artifacts, all under `homebrew/pico_286/build`:
+
+| Artifact | Format / bytes | SHA256 |
+| --- | --- | --- |
+| `pico_286_win.exe` | Windows x86-64 PE, 835072 | `165be4b621c2c9655be220d1e5e3f0e9a4f19361b98e43f9033f4b3f96b25dd8` |
+| `pico_286_win_mingw.exe` | Windows x86-64 PE, 3319225 | `e54609039d6e3bdbf35dedf8fc50fd5c111f3c7fc41cea5c59941ec344676f3c` |
+| `cpu386_near_jmp.bin` | Raw reset ROM, 65536 | `faf3d762cd6f5c64cac903a95c0621eeaf3267c6289775ba14c630ddb553b4c8` |
+| `cpu386_near_jmp_bad_oracle.bin` | Deliberately failing ROM, 65536 | `f0a94b43bffa175d988c0cbb2c60966f551ad6c3fb805f2890e948a489fdc4a6` |
+
+Copied both verified EXEs and the MSVC PDB into the active patch directory;
+EXE copy hashes match. No disk image was attached or edited. Build config was
+restored (SHA256 `240420870457d4f65f4eaa29cb8031e56228ea721824dec54f76615cf430dd3e`),
+and the user's patch config remains untouched
+(`36d271c00d8e13f434233865363f832f3653d56fe07184fd418a20cb0e6517cc`).
+Real/v86, further operand faults/addressing modes and other transfer families
+remain open; this is not full 386 instruction coverage.
+
+## 2026-09-27 INS/OUTS address size and final REP trap
+
+Fixed X86-22: INSB/INSW/OUTSB/OUTSW now select (E)SI/(E)DI/(E)CX with
+the shared address-size helpers, including 16-bit wrapping and high-half
+preservation. All six forms, including INSD/OUTSD, stop rewinding EIP after
+the last REP element. The fixed-16 cores retain their specialized helpers.
+No device, I/O permission, or 8086 opcode-availability behavior was changed.
+
+Added `tests/cpu386_io_strings.asm` and `test_cpu386_io_strings.ps1`: 2496
+CPL3 cases / 6144 TF traps / 768 permission faults. The matrix covers code,
+address and operand widths, DF, REP count selection/termination, FS/GS/SS
+overrides, index wrap, TSS permission bits, absent bitmap, IOPL bypass,
+zero-count null operands and permission removal after one element. It checks
+GPRs, flags, exact frames, guarded memory and four observable DMA register
+bytes. DMA stays masked. The ECX=10000h case checks only its first element;
+other remaining scope is listed explicitly in `tests/README.md`.
+
+Authority: Intel 80386 PRM INS, OUTS, REP, 8.3.2 and 12.3, cross-checked
+against AMD APM vol.3 rev.3.19 table 1-4 / INSx / OUTSx. Exact vendor-manual
+mirror links are recorded in the test README. The fixture uses the current
+Pico adjacent-byte port model; it is not an ISA bus-timing conformance test.
+
+Before/after evidence:
+
+- The pre-fix GCC EXE from `61c1973` fails case 0/check 7/step 1: addr32
+  INSB leaves CCh at the intended destination, expected 78h.
+- The same matrix reordered with `-DIO_STRINGS_FIRST_ADDRESS=16` fails old
+  case 2/check 2/step 1: final REP INSB saves EIP=0, expected 2.
+- Initial MSVC build with I/O fixes (log `build-io-strings-msvc.log`) reached
+  case 7 and exposed the separate RF defect, fixed in `c9070e9`.
+- Both final MSVC/switch and GCC/computed-goto builds pass all 2496 cases.
+  Both reject the deliberately wrong port-byte oracle at case 0/check 8,
+  got 78h versus 79h. This is an expected negative test, not a timeout.
+
+Commands (repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_io_strings.ps1 -Tag io-strings-rf-msvc -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_io_strings.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag io-strings-rf-mingw -VerifyOracle
+& tools/nasm-3.01-win64/nasm-3.01/nasm.exe -f bin -DIO_STRINGS_FIRST_ADDRESS=16 homebrew/pico_286/tests/cpu386_io_strings.asm -o homebrew/pico_286/build/cpu386_io_strings_addr16_first.bin
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/cpu386_io_strings_addr16_first.bin
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/diagnostics/io-strings-before.exe -Tag io-final-ip-before -Rom homebrew/pico_286/build/cpu386_io_strings_addr16_first.bin -SuccessMessage 'CPU386 IO STRINGS PASS cases=2496'
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_string_traps.ps1 -Tag io-memory-traps-msvc -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_string_traps.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag io-memory-traps-mingw -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_faults.ps1 -Tag io-rf-compare-faults-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag io-rf-compare-faults-mingw
+```
+
+All positive runs passed, including 1128 memory-string TF cases and their
+negative final-EIP oracle, and 2592 comparison fault/retry cases per compiler.
+The RF entry below records the build commands, 42-case fault tests, general
+test386/test286 checks, EXE sizes/hashes and existing warnings. Builds contain
+both fixes (`bc08dec` plus RF and I/O work, dirty=1). NASM 3.01 ROMs are each
+65536 bytes; Defender found no threats before execution. ROM SHA256 values:
+
+- `cpu386_io_strings.bin`:
+  `8E65224FC632A4843F11103E32C9E4983816E453973939B7B9A51B71E9A9B4C4`.
+- `cpu386_io_strings_bad_oracle.bin`:
+  `054438543D1E6C2F26FEFB79FDCEB417E93D31BD5D8B9819CC8B8D2574434E67`.
+- `cpu386_io_strings_addr16_first.bin`:
+  `1F9F34EB9C9A136A8E513259E12144F619DF11E883436EA0BA9BF8FB170C5BE5`.
+
+Test logs/frames are in patch `diagnostics/compiler-<Tag>/`. Reassembling
+the final source after adding the optional row-order macro produced the same
+default ROM hash as the tested one. Copied both EXEs and the MSVC PDB into
+the active patch; EXE hashes match the RF entry below. Patch config stayed
+at SHA256 `36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`;
+restored build config stayed at
+`240420870457D4F65F4EAA29CB8031E56228EA721824DEC54F76615CF430DD3E`.
+No disk images or MIPS artifacts were changed. X86-07/X86-29 and the overall
+instruction-conformance goal remain open.
+
+## 2026-09-27 RF in non-debug fault gate frames
+
+The new I/O-string regression exposed a missing RF bit in #GP's saved
+EFLAGS. `r36sx_cpu_protected_interrupt` now sets RF in 32-bit gate images
+for non-debug CPU faults, using exception-delivery provenance so a software
+INT with the same vector is not mistaken for a fault. 286 word frames and
+the live handler flags are unchanged. X86-29 remains open for RF retirement,
+mixed #DB provenance and task-gate saved state.
+
+Expanded `cpu386_faults.asm` to require RF for #UD/#GP/#PF, and added two
+software INT 13 controls with CS.D=0/1 (42 cases total). The runner now scans
+its ROM. Final ROM fails the pre-fix GCC EXE at the first #UD, then passes
+both rebuilt MSVC and GCC interpreters, including both RF-clear INT controls.
+The preceding 40-case development ROM also reproduced and then passed.
+The new I/O test separately exposed #GP saved flags `00000BD7`, expected
+`00010BD7`, before this fix.
+
+Authority: Intel 80386 PRM 9.1 and
+[12.3.1.1](https://www.scs.stanford.edu/05au-cs240c/lab/i386/s12_03.htm);
+cross-checked [AMD APM vol.2 rev.3.25 section 8.2.2](https://kib.kiev.ua/x86docs/AMD/AMD64/24593_APM_v2-r3.25.pdf).
+These are vendor-authored documents hosted on mirrors. Modern AMD #DB RF
+semantics are not substituted for the original Intel 386 behavior.
+
+Commands (repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Tag fault-rf-controls-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag fault-rf-controls-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Exe patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/diagnostics/io-strings-before.exe -Tag fault-rf-controls-before
+```
+
+Baseline EXE SHA256 is
+`6A1B67E9CC7B63151C7FCAC0481C258A62B9FD475B8892405AD15D5A277319DF`.
+Both current builds include the separately pending INS/OUTS fixes as well
+as RF, on `bc08dec`, dirty=1. MSVC uses `/O2 /MT /Zi` and switch dispatch;
+GCC 14.4.0 uses `-O2 -g -static` and computed goto. Existing warnings remain.
+Build logs: patch `diagnostics/build-io-strings-rf-{msvc,mingw}.log`.
+Tests: `diagnostics/compiler-fault-rf-controls-{before,msvc,mingw}/`.
+Defender reported no threats for both rebuilt EXEs and the final ROM.
+
+Artifacts under `homebrew/pico_286/build`:
+
+- `cpu386_faults.bin`: 65536-byte raw reset ROM, SHA256
+  `4343D2B6875290F7A3225F24E0719FDBD3A1DF857CD39D761ECED1865858FDA4`.
+- `pico_286_win.exe`: 833024-byte Windows x86-64 PE, SHA256
+  `31B4DB7BD9ACBB3F55564BB2AC65A0306B5D854B403194ABAF08C70E644E2B20`.
+- `pico_286_win_mingw.exe`: 3349314-byte Windows x86-64 PE, SHA256
+  `45E27BBCCB99CAACB6973AC002DD02420CD37BF19B80944C2F879ACED7DE7DC3`.
+
+Also ran `smoke_windows_build.ps1` on each EXE with tags
+`io-rf-general-{msvc,mingw}` (default test386) and `io-rf-286-{msvc,mingw}`
+(`-CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage
+'test386: PASS' -AllowBlankFrame`). All four passed POST 80:FF. test386's
+EE-output SHA256 remains
+`F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+No guest disks or user patch settings were touched. Deployment is deferred
+until the separate I/O-string change is finalized.
+
+## 2026-09-27 Cygwin MinGW build verified at 61c1973
+
+The requested backend is already present in `build_pico_286_windows.ps1`
+(`08acb110`): `-Compiler MinGW` selects Cygwin's
+`x86_64-w64-mingw32-gcc/g++`; MSVC remains the default. No duplicate backend
+or CPU changes were needed. Rebuilt the current committed source with GCC
+14.4.0, `-O2 -g`, computed goto enabled and `-static` at link time.
+
+Commands from the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+& tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-61c1973-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-61c1973-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+Copy-Item -LiteralPath homebrew/pico_286/build/pico_286_win_mingw.exe -Destination patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win_mingw.exe -Force
+```
+
+Build succeeded with existing warnings (including upstream FPU return-value
+and uninitialized-variable warnings); this is not a warning-clean build.
+Output is Windows PE x86-64, 3345177 bytes, SHA256
+`6A1B67E9CC7B63151C7FCAC0481C258A62B9FD475B8892405AD15D5A277319DF`.
+Defender found no threats before execution. `objdump -p` lists only dbghelp,
+GDI32, KERNEL32, msvcrt, USER32 and WINMM imports: no Cygwin or extra MinGW
+runtime DLL. This matches the native cross-compiler distinction in the
+[Cygwin FAQ, section 6.13](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin).
+
+Both test386 and test286 reached POST `80:FF`; debug-register requests and
+640x480 RGB565 framebuffer readback passed. test386's frame was nonblank;
+its EE-output hash remains
+`F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+These smoke checks do not establish full CPU conformance or application
+coverage. No guest disks were attached. Diagnostics are in the active patch's
+`diagnostics/build-mingw-61c1973.log` and
+`diagnostics/compiler-cygwin-61c1973-{386,286}/`.
+
+Deployed EXE hash matches the build output; the MSVC EXE was not replaced.
+Build provenance is `61c1973`, dirty only due to the user's patch config.
+That config remains untouched at SHA256
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`.
+The temporary test config was restored; its hash before and after is
+`240420870457D4F65F4EAA29CB8031E56228EA721824DEC54F76615CF430DD3E`.
+
+## 2026-09-27 REP last-iteration single-step instruction pointer
+
+Fixed count exhaustion in CMPSB/W/D, SCASB/W/D and LODSB/W/D. The handlers
+previously rewound IP even after CX/ECX reached zero, causing the final #DB
+trap to report REP again and exposing an extra empty iteration. Only an
+unfinished repetition now rewinds; ZF exits and zero-count entry are retained.
+Comments explain the retirement boundary in the shared and operand32 paths.
+
+Added `tests/cpu386_string_traps.asm` and its bounded Windows runner. The
+1128-case CPL3 matrix checks 4440 TF traps across five memory-string families,
+CS.D/operand/address sizes, DF, count and comparison-ZF termination. Addr32
+operands exceed 64 KiB, addr16 uses nonzero upper-half sentinels, and zero
+REP uses null data selectors. Every trap checks independent expected GPRs,
+flags, frame, selectors, DR6 and source/destination memory with guard elements.
+The final IRETD disables TF, then INT 30h verifies exact completion/trap count.
+
+The final ROM fails the old GCC EXE built at `abe8eda` (SHA256
+`8A38B36F3092513F20A5659AA0D781FFC74EFB9A1CB304704C42AA42A6F03A5A`)
+at case 12/check 2/step 1: REP LODSB saves EIP=0, expected 2. Both rebuilt
+MSVC and GCC EXEs pass. Both reject a deliberately wrong final-EIP oracle
+at case 2/check 2/step 1, got 2, wanted 0. The earlier development ROM
+produced the same baseline failure; final evidence is in
+`diagnostics/compiler-string-traps-final-before/`.
+
+Checked vendor-authored Intel 80386 PRM 9.1, 12.3.1.4, REP and LODS,
+Intel 80386 B1 erratum 5 (1987-09-01), and AMD APM vol.2 rev.3.25 sections
+3.1/13.1.3.2/13.1.4. Sources, the early stepping distinction and the AMD TF
+wording inconsistency are recorded in `tests/README.md`. Corrected its old
+"PRM 9.3 restart" link to 9.1: 9.3 describes interrupt priority, not exception
+classes. Also consulted Intel 286 PRM section 3.7.2's CX-zero termination
+rule via [manual transcription](https://dokumen.pub/80286-and-80287-programmers-reference-manual-p-7869156.html).
+The shared byte/word paths still compile for 8086/286; test286 was rerun,
+but this matrix does not establish full earlier-generation TF compatibility.
+X86-07 stays open for other fault, mode, watchpoint and interrupt cases.
+
+Commands (repository root; test runners attach no disks):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_string_traps.ps1 -Tag string-traps-msvc-final -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_string_traps.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag string-traps-mingw-final -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_faults.ps1 -Tag string-traps-faults-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag string-traps-faults-mingw-retry
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_strings.ps1 -Tag string-traps-normal-msvc -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_strings.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag string-traps-normal-mingw -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag string-traps-general-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag string-traps-general-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag string-traps-286-msvc -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag string-traps-286-mingw -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+All listed final runs passed: 2592 comparison-fault and 10752 normal-comparison
+cases per compiler, including wrong-CF oracle rejection; test386 and test286
+reach POST `80:FF`. test386 EE-output hash remains
+`F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+An earlier GCC fault run was interrupted without completion; after confirming
+its process/session were gone, restored the generated build config from the
+source default and reran as `string-traps-faults-mingw-retry`. Final build
+config matches its source byte-for-byte. User patch config was never changed.
+
+Provenance: `971ce59` plus this CPU change, dirty=1. NASM 3.01 raw reset ROMs;
+MSVC 14.51 `/O2 /MT /Zi` switch dispatch; GCC 14.4.0 `-O2 -g -static` computed
+goto. Both builds succeeded with existing warnings, recorded in active patch
+`diagnostics/build-string-traps-{msvc,mingw}.log`. Test diagnostics use
+`diagnostics/compiler-<Tag>/`. Defender / `tools/scan-download.ps1` reported
+no threats for both EXEs and the positive/negative ROMs before execution.
+
+Artifacts in `homebrew/pico_286/build`, size and SHA256:
+
+- `cpu386_string_traps.bin`: 65536 bytes, raw F0000h reset ROM,
+  `9E0EF9559EDA87FB9DACED806793DD1AFCAD08FC12E8E142F2DB485A82FE6388`.
+- `cpu386_string_traps_bad_oracle.bin`: 65536 bytes, deliberately wrong oracle,
+  `87A91EB49D6A9F5774D2F9A8FB406FE8C83F32D313CE6CCAA122F86F2EA1D092`.
+- `pico_286_win.exe`: 833024 bytes, Windows x86-64 PE,
+  `220FFA0BE8D65AACDDF5E79DF69000194536E20445D9C61259D96B2B49AAF2D9`.
+- `pico_286_win_mingw.exe`: 3345177 bytes, Windows x86-64 PE,
+  `1B7E264EF75D49F6FC4361F318A8DD7C14CB7057A8D437C0F523D4B43C1ADBB1`.
+
+Copied both EXEs and the MSVC PDB to the active patch folder; EXE hashes
+match. The user's patch config stayed at SHA256
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`
+and is excluded from this commit. This is a regression milestone, not a claim
+that every 386 instruction or operating mode is fully tested.
+
+## 2026-09-27 Requested Cygwin MinGW build at abe8eda
+
+Verified the existing `-Compiler MinGW` backend from `08acb110`; it already
+uses Cygwin's `x86_64-w64-mingw32-gcc/g++`, with MSVC still the default.
+No duplicate backend or CPU changes were needed for this request.
+
+Commands from the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+& tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-abe8eda-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-abe8eda-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+GCC 14.4.0 built successfully with `-O2 -g -static`, computed goto enabled.
+Existing compiler warnings remain; this was not a warning-cleanup pass.
+Build provenance is `abe8eda`, dirty only because of the unchanged user-local
+patch config. Output is PE x86-64, 3340106 bytes, SHA256
+`8A38B36F3092513F20A5659AA0D781FFC74EFB9A1CB304704C42AA42A6F03A5A`.
+Defender reported no threats before execution. Imports are dbghelp, GDI32,
+KERNEL32, msvcrt, USER32 and WINMM only. No Cygwin or extra MinGW runtime
+DLL is imported, consistent with the rechecked
+[official Cygwin FAQ 6.13](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin).
+
+Both smoke runs passed POST `80:FF`, debug-register requests and framebuffer
+readback. test386 produced a nonblank 640x480 RGB565 frame and the established
+EE-output hash `F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+These checks do not claim full CPU conformance or DOS application coverage.
+No guest disks were attached. Build and test diagnostics are under the active
+patch's `diagnostics/build-cygwin-abe8eda.log` and
+`diagnostics/compiler-cygwin-abe8eda-{386,286}/`.
+
+Copied the named EXE to
+`patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win_mingw.exe`;
+build and deployed hashes match. MSVC artifacts were not replaced. Patch
+config SHA256 stayed
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`.
+
+## 2026-09-27 REP CMPS/SCAS fault-time EFLAGS restoration
+
+Completed `tests/cpu386_compare_faults.asm` and its runner: 2592 CPL3
+cases covering CS16/32, operand/address widths, DF, REPE/REPNE, source or
+destination #GP/#PF after 0/2/1025 successful comparisons, zero-count and
+non-REP controls, and a TF trap after the first comparison. The fault
+handler changes stacked flags, deliberately re-faults before repair, then
+retries through IRETD. Buffers, guards, registers, progress, exception
+frames, CR2 and DR6.BS are checked. The live `micro_exec=100` budget is
+checked by the runner, proving that the long case spans interpreter calls.
+
+Baseline GCC EXE from `02a5c13` failed the new ROM at case 0/check 3:
+saved EFLAGS `244h` instead of masked entry EFLAGS `AD5h`. Earlier MSVC
+baseline evidence is in `diagnostics/compiler-compare-faults-before/`.
+The final expanded-ROM baseline is in
+`diagnostics/compiler-compare-faults-before-2592/`.
+
+The 386 decoder now retains a private REP comparison flag image across
+element redecodes and host quanta, restores it before operand-fault
+delivery, and discards it on completion, reset and exception/interrupt
+entry. #DB traps retain the completed comparison result. The new hot-loop
+capture/retirement code is excluded from the dedicated 8086/286 decoders.
+No arithmetic, count or index update is rolled back for completed elements.
+
+Checked Intel 80386 PRM REP, 9.3 and 12.3, Intel SDM 325383-060US vol.2B
+p.4-551 (explicit comparison-fault EFLAGS rule), and AMD APM vol.3 rev.3.19
+section 1.2.6/CMPS/SCAS for count, condition and flag behavior. Exact links
+and the distinction between Intel's explicit rollback rule and AMD's
+operand/repetition documentation are in `tests/README.md`. No later-generation
+instruction or feature was added. X86-07 remains open for SS overrides,
+split operands, real/v86 and further interrupt/string-family coverage.
+
+Builds and representative test commands (repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_faults.ps1 -Tag compare-faults-msvc-budget
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag compare-faults-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_strings.ps1 -Tag compare-flags-normal-msvc -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_strings.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag compare-flags-normal-mingw -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_rep_faults.ps1 -Tag compare-flags-rep-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_rep_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag compare-flags-rep-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_iret_flags.ps1 -Tag compare-flags-iret-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_iret_flags.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag compare-flags-iret-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag compare-flags-general-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag compare-flags-general-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag compare-flags-286-msvc -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag compare-flags-286-mingw -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+All listed runs passed. Normal comparison matrices ran 10752 cases per
+compiler and rejected a deliberately wrong CF oracle at case 0. MOVS/STOS
+fault matrices passed 1080 cases and IRET flags matrices passed 1280 cases
+per compiler. test386 and test286 reached POST `80:FF`; test386's EE output
+hash stayed `F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+No disks were attached. This does not establish full instruction conformance.
+
+Build provenance: `8db8f6e` plus this CPU change, `dirty=1`; NASM 3.01 ROM,
+MSVC 14.51 `/O2 /MT /Zi` with switch dispatch, GCC 14.4.0 `-O2 -g -static`
+with computed goto. The first MSVC attempt failed because member `ip`
+collided with the existing `cpu.h` macro; renamed it to `instruction_ip`.
+Both final builds succeeded with existing warnings. Logs are under the
+active patch `diagnostics/build-compare-faults-{msvc,msvc-retry,mingw}.log`;
+test logs use `diagnostics/compiler-<Tag>/`.
+
+Artifacts under `homebrew/pico_286/build`, size and SHA256:
+
+- `cpu386_compare_faults.bin`: 65536 bytes, raw F0000h reset ROM,
+  `E6D62F65E2281D43AEC6774473C9D1563C39808D40F8E4F918DD620159481A63`.
+- `pico_286_win.exe`: 832512 bytes, Windows x86-64 PE,
+  `F5D0EDB94F3D3A13E92F1D4D741EC94778DADE9DE704B882BF6560F5E7C115B5`.
+- `pico_286_win_mingw.exe`: 3340106 bytes, Windows x86-64 PE,
+  `591AB6DA596401F4701728BC1A79D1D5692A9E7276A729A10839A268802B9361`.
+
+`tools/scan-download.ps1` / Defender reported no threats for the new ROM
+and both final EXEs before execution. Copied both EXEs and the MSVC PDB to
+`patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286`; EXE hashes match.
+The user's patch config was unchanged and excluded from the commit; SHA256
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`.
+
+## 2026-09-27 Cygwin MinGW build verified at 02a5c13
+
+The requested compiler backend is already implemented in `08acb110`:
+`-Compiler MinGW` selects Cygwin's `x86_64-w64-mingw32-gcc/g++`, while
+MSVC remains the default. Rebuilt current committed sources at `02a5c13`;
+the dirty build marker reflects the untouched user-local patch configuration.
+The untracked comparison-fault ROM and runner are not part of this build or
+these smoke tests and were left unchanged.
+
+Commands, run from the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+& tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-02a5c13-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-02a5c13-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+GCC 14.4.0 completed successfully with `-O2 -g -static` and computed goto.
+Existing source warnings remain, including possible path truncation; this
+verification does not claim a warning-free build. Build output is under the
+active patch's `diagnostics/build-mingw-02a5c13.log`; smoke diagnostics are in
+`diagnostics/compiler-cygwin-02a5c13-{386,286}/`.
+
+The PE x86-64 EXE is 3337510 bytes, SHA256
+`D49FBFFBA2756DCE74B1B101BC725FB26FACE069D2449966E514F838F107E28B`.
+Defender found no threats. Imports are dbghelp, GDI32, KERNEL32, msvcrt,
+USER32 and WINMM only, with no Cygwin or extra MinGW runtime DLLs. This
+matches the native Windows target described in
+[Cygwin FAQ 6.13](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin).
+
+Both test386 and test286 reached POST `80:FF`; the debug mailbox responded
+and a 640x480 RGB565 frame was retrieved (nonblank for test386). The test386
+EE output hash matched the established baseline:
+`F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+These are compiler/startup checks, not full CPU conformance or DOS application
+validation. No disk images were attached or modified.
+
+Copied the named EXE to
+`patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win_mingw.exe`;
+source and destination hashes match. MSVC artifacts were not replaced. The
+patch config hash remained
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`.
+
+## 2026-09-27 CMPS/SCAS comparison and repetition matrix
+
+Added `tests/cpu386_compare_strings.asm` and its PowerShell runner. The ROM
+executes 10752 CPL3 cases for CMPSB/W/D and SCASB/W/D, CS.D=0/1,
+address16/32, both directions and no/FS/GS/SS overrides. Scenarios cover
+single comparisons, REPE/REPNE, zero/short/1025 counts, early/late matches,
+initial ZF=0/1 and IF preservation. Checks include all GPRs, six arithmetic
+flags, frame/selectors and unchanged source/destination buffers with guards.
+The README describes the exact matrix and uncovered fault/mode requirements.
+
+Expected subtraction flags come from NASM bit formulas, not the emulator's
+CMP helper. `-VerifyOracle` additionally compiles a ROM with the expected CF
+inverted, and requires a precise failure at case 0/check 2 (`44h` vs `45h`).
+The pre-fix positive matrix exposed IF loss during the CPL0 -> CPL3 setup
+IRETD. That was independently reproduced and fixed in `8af3cd4`; no CMPS or
+SCAS implementation change was needed for the normal-completion matrix.
+
+References checked: Intel 80386 PRM chapter 17
+[CMPS](https://pdos.csail.mit.edu/6.828/2005/readings/i386/CMPS.htm),
+[SCAS](https://pdos.csail.mit.edu/6.828/2005/readings/i386/SCAS.htm) and
+[REP](https://pdos.csail.mit.edu/6.828/2005/readings/i386/REP.htm), plus
+[AMD APM vol.3 rev.3.19](https://kib.kiev.ua/x86docs/AMD/AMD64/24594_APM_v3-r3.19.pdf)
+CMPS pp.144-145, SCAS pp.285-286, table 1-4 and section 1.2.6. Manuals are
+vendor-authored, hosted on mirrors. The REP HTML pseudocode's ZF polarity
+conflicts with its prose; the test uses the prose/AMD termination rules.
+
+Commands (repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_strings.ps1 -Tag compare-strings-msvc -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_compare_strings.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag compare-strings-mingw -VerifyOracle
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/cpu386_compare_strings.bin
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/cpu386_compare_strings_bad_oracle.bin
+```
+
+Both compilers passed all 10752 cases and rejected the corrupted oracle as
+expected. They use the same `09cf5d0` + IRET-fix EXEs documented in the IRET
+entry below; no additional executable rebuild was necessary. Diagnostics:
+`diagnostics/compiler-compare-strings-{msvc,mingw}/` and the corresponding
+`-oracle/` directories under the active patch. No user disks were attached.
+
+Both artifacts are NASM 3.01 raw F0000h ROMs, 65536 bytes, under
+`homebrew/pico_286/build`; Defender reported no threats. SHA256:
+
+| Artifact | SHA256 |
+| --- | --- |
+| `cpu386_compare_strings.bin` | `C33C40D3709315A4F535E91DF0EB3397A8DEEE5F372823A6CB849D85F045F562` |
+| `cpu386_compare_strings_bad_oracle.bin` | `7FF627DC5C14F5F9A2123953439FD1767CCA41FB8F6C59D0D95821C74C99D71D` |
+
+X86-07 remains open, especially REPE/REPNE fault-time EFLAGS restoration,
+split-element faults and asynchronous interruption. Full 386 conformance
+is not established by these successful normal-completion tests.
+
+## 2026-09-27 IRET flags use the executing privilege (X86-18)
+
+Fixed protected outer-level IRET/IRETD in `r36sx_port/r36sx_cpu.c`: restore
+FLAGS after all frame/selector validation but before committing the new CPL.
+The existing flags decoders now check IF permission against old CPL/IOPL and
+IOPL permission against old CPL. Same-level, task-return and v86 paths are
+unchanged. The post-validation commit helpers perform no guest memory access.
+
+Added `tests/cpu386_iret_flags.asm` and its runner: 1280 combinations of all
+ten same/outward CPL pairs, operand16/32, old/new IOPL and old/new IF. RETF
+constructs the source context independently of IRET. The target saves all
+GPRs, flags and selectors before entering the checker. This tests normal
+completion, not exception rollback, task switching, or v86.
+
+Baseline MSVC failed at case 129 (`81h`), check 1: CPL0 -> CPL1 word IRET,
+old IOPL=0, old IF=0, requested IF=1. Observed flags were `4D5h`, expected
+`6D5h`. The baseline log is `diagnostics/compiler-iret-flags-before/pico_286.log`.
+Its EXE metadata was `d77bc96` plus the since-committed MOVS fix, dirty=1.
+Both fixed builds report `09cf5d0` plus this IRET fix, dirty=1.
+
+References consulted before changing behavior: Intel 80386 PRM chapter 17
+[IRET](https://pdos.csail.mit.edu/6.828/2005/readings/i386/IRET.htm),
+[Intel SDM 325383-060US vol.2A p.3-479](https://kib.kiev.ua/x86docs/Intel/SDMs/325383-060.pdf)
+RETURN-TO-OUTER-PRIVILEGE-LEVEL, and
+[AMD APM vol.3 rev.3.19 p.339](https://kib.kiev.ua/x86docs/AMD/AMD64/24594_APM_v3-r3.19.pdf)
+IRETx. Intel updates IF/IOPL before CPL; AMD explicitly names old CPL/IOPL.
+These vendor-authored manuals are hosted on mirrors. Later-generation
+EFLAGS bits and long-mode behavior are not applied to the 386.
+
+Commands (repository root, executed serially):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_iret_flags.ps1 -Tag iret-flags-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_iret_flags.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag iret-flags-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_rep_faults.ps1 -Tag iret-rep-faults-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_rep_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag iret-rep-faults-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag iret-general-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag iret-general-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag iret-286-msvc -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag iret-286-mingw -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+Both compilers pass the 1280 new cases, 1080 REP fault/restart cases and
+standard test386/test286. Test386 EE output remains
+`F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+MSVC 14.51 uses `/O2 /MT /Zi` with switch dispatch; Cygwin MinGW GCC 14.4.0
+uses `-O2 -g -static` with computed goto. Existing compiler warnings remain.
+Build output is under the patch `diagnostics/x86-audit/build-iret-flags-{msvc,mingw}.log`;
+individual runs use `diagnostics/compiler-<Tag>/`.
+
+Artifacts under `homebrew/pico_286/build` (SHA256):
+
+| Artifact | Format / bytes | SHA256 |
+| --- | --- | --- |
+| `cpu386_iret_flags.bin` | NASM 3.01 raw F0000h ROM / 65536 | `18F8BA5CEFE85BD123F8E08E8B954C76ECC79ADE458956C788A634E6616D00E6` |
+| `pico_286_win.exe` | PE x86-64 / 831488 | `B288FB4D08B94AD47DB4CF2F4213D87C06A1E2CF1074AE34B2E35C568D353B44` |
+| `pico_286_win_mingw.exe` | PE x86-64 / 3337510 | `062A2700FA91B8DBEDEF08862E6F58E7AEBA3FC13C1B0265654AA99E9F7BA0F1` |
+
+`tools/scan-download.ps1` scanned the new ROM and both EXEs successfully;
+Defender reported no threats. Copied both EXEs and the MSVC PDB to the active
+patch; EXE hashes match. Patch config SHA256 remains unchanged:
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`.
+No user disk images were attached. X86-18 is closed; other IRET/REP audit
+items and the full per-instruction conformance goal remain open.
+
+## 2026-09-27 Cygwin MinGW build verified at d829204
+
+Rebuilt the requested Windows variant using the existing `-Compiler MinGW`
+backend, introduced in `08acb110`. MSVC remains the default. No duplicate
+compiler backend or CPU changes were necessary. The untracked comparison
+and IRET test sources and the local patch configuration were left untouched.
+Build metadata is `d829204`, dirty=1 because of the local patch configuration.
+
+Commands from the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+& tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-d829204-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-d829204-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+Cygwin MinGW-w64 GCC 14.4.0 compiled successfully with `-O2 -g -static` and
+computed goto enabled. Existing warnings remain, including FPU missing-return
+and uninitialized-value diagnostics, VGA uninitialized-value diagnostics,
+format truncation, and unused variables. Full compiler output is under the
+active patch's `diagnostics/x86-audit/build-cygwin-d829204.log`.
+
+The resulting PE x86-64 EXE is 3,336,998 bytes; SHA256:
+`7AA8D002D6D6E13C3ABC91A7CCF0480DE93A2DB0269296C595D0A984E5109E22`.
+Defender reported no threats. Imports are dbghelp, GDI32, KERNEL32, msvcrt,
+USER32 and WINMM only, with no Cygwin or additional MinGW runtime DLLs.
+The native cross-compiler distinction was rechecked against
+[Cygwin FAQ 6.13](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin).
+
+Both test386 and test286 reached POST `80:FF`; the debug mailbox responded,
+and the framebuffer was 614,400 bytes (test386 nonblank). Test386 EE output
+SHA256 remains `F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+These are compiler/startup smoke checks, not complete CPU conformance tests.
+Run diagnostics are in `diagnostics/compiler-cygwin-d829204-{386,286}/`.
+
+Copied the EXE to the active patch as `pico_286_win_mingw.exe`; its hash matches
+the build output. The primary MSVC EXE was not replaced, no user disk images
+were attached, and patch config SHA256 is unchanged:
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`.
+
+## 2026-09-27 MOVS overlapping word/dword element ordering
+
+Fixed `r36sx_rep_movs_ram_forward`: overlapping copies now read all bytes
+of one element before storing any of them. The previous interleaved byte
+reads/writes corrupted MOVSW/MOVSD when the destination overlapped within
+the source element. Later elements still observe prior writes in DF order;
+the disjoint memcpy path is unchanged. Byte accesses avoid introducing
+unaligned host loads or host-endian assumptions. The helper is shared with
+the lower-model real-mode fast paths.
+
+Added `tests/cpu386_movs_overlap.asm` and its PowerShell runner: 10368 cases
+through the actual decoder, covering real/PM16/PM32, addr16/32, MOVSB/W/D,
+DF=0/1, aligned/unaligned sources, segment aliases, twelve displacements,
+REP counts 0/1/2/17/1025 and non-REP controls. A scalar MOV reference snapshots
+each element; checks include all GPRs, arithmetic flags/IF/DF, data selectors,
+the entire affected memory union and guards. The README records the case
+matrix and limitations; X86-07 remains open for other REP requirements.
+
+The pre-fix run `compiler-movs-overlap-before` failed case 613 (`265h`),
+check 3: byte at offset 3002h was 6Ah, expected 6Bh. This was addr16 REP MOVSW
+in real mode, DF=0, count=1, destination=source+1. Its EXE build metadata was
+`860e32a` + the now-committed REP progress fix, dirty=1. Fixed EXEs report
+`d77bc96` + this MOVS change, dirty=1.
+
+References checked before the CPU change: Intel 80386 PRM chapter 17
+[MOVS](https://pdos.csail.mit.edu/6.828/2005/readings/i386/MOVS.htm) and
+[REP](https://pdos.csail.mit.edu/6.828/2005/readings/i386/REP.htm), and
+[AMD APM vol.3 rev.3.19](https://kib.kiev.ua/x86docs/AMD/AMD64/24594_APM_v3-r3.19.pdf)
+MOVS pp.228-229 / section 1.2.6. These vendor-authored manuals are on mirrors;
+only 386-applicable rules were used.
+
+Commands (repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_movs_overlap.ps1 -Tag cpu386-movs-overlap-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_movs_overlap.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cpu386-movs-overlap-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_strings.ps1 -Tag overlap-wrap-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_strings.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag overlap-wrap-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_rep_faults.ps1 -Tag overlap-faults-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_rep_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag overlap-faults-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag overlap-general-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag overlap-general-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag overlap-286-msvc -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag overlap-286-mingw -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+Both compilers pass all 10368 new cases, 576 index-wrap cases, 1080 REP
+fault/retry cases, and the standard test386/test286 BIOS checks. Test386
+EE output remains `F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+MSVC 14.51 uses `/O2 /MT /Zi` and switch dispatch; Cygwin MinGW GCC 14.4.0
+uses `-O2 -g -static` and computed goto. Existing compiler warnings remain;
+build logs are `diagnostics/x86-audit/build-movs-overlap-{msvc,mingw}.log`
+under the active patch. Run logs use `diagnostics/compiler-<Tag>/`.
+
+Artifacts under `homebrew/pico_286/build` (SHA256):
+
+| Artifact | Format / bytes | SHA256 |
+| --- | --- | --- |
+| `cpu386_movs_overlap.bin` | NASM 3.01 raw F0000h ROM / 65536 | `8810D34E5B2886AEB392CB055135D64B727DC0A0718294ED4DC089AC47D9E408` |
+| `pico_286_win.exe` | PE x86-64 / 831488 | `0E39D1EF219FD5E77D9A89C9F85E584223899223772F2F32D3368A382CDA8185` |
+| `pico_286_win_mingw.exe` | PE x86-64 / 3336998 | `68E7714714228A5A8FD375F296907FB19250477D0518CA606EEDF22BE069E4A3` |
+
+`tools/scan-download.ps1` scanned the new ROM and both EXEs successfully:
+Defender reported no threats. Copied both EXEs and the MSVC PDB to the active
+patch; EXE hashes match. Patch configuration hash is unchanged:
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`.
+No user disks were attached. No MIPS build was requested or performed.
+This does not establish complete MOVS/REP or 386 conformance; fault splitting,
+v86/real limits, source overrides, debug watchpoints and other instruction
+families remain on the audit list.
+
+## 2026-09-27 Cygwin MinGW verification at a912040
+
+Rebuilt the requested native Windows GCC variant from `a912040` using the
+existing `-Compiler MinGW` backend (introduced in `08acb110`). No duplicate
+backend or CPU changes were needed; MSVC remains the default. The local patch
+configuration and untracked MOVS overlap tests were left untouched. Build
+metadata reports dirty=1 because the patch configuration differs from Git.
+
+Commands (repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+& tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-a912040-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-a912040-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+Cygwin MinGW-w64 GCC 14.4.0, `-O2 -g -static`, computed goto enabled.
+Build succeeded with existing warnings, including FPU/VGA uninitialized-value,
+CPU longjmp-clobber, format-truncation and unused-variable diagnostics; this
+verification does not resolve or suppress them. Full output is in the patch
+`diagnostics/x86-audit/build-cygwin-a912040.log`.
+
+The PE x86-64 executable is 3,338,485 bytes, SHA256
+`534C0C3DC7B1E3E5C1F3A3465AA139ADE230F32AB761A7B24696392B8D288F49`.
+Defender scan completed successfully with no threats. Imports are dbghelp,
+GDI32, KERNEL32, msvcrt, USER32 and WINMM only: no Cygwin or additional MinGW
+runtime DLL, consistent with [Cygwin FAQ 6.13](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin).
+
+Both BIOS tests reached POST `80:FF`, with a responsive debug mailbox and
+614,400-byte RGB565 framebuffer (test386 nonblank; test286 blank allowed).
+Test386 EE output SHA256 is unchanged:
+`F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+Diagnostics are under `diagnostics/compiler-cygwin-a912040-{386,286}/`.
+These are compiler/startup smoke tests, not complete CPU conformance coverage.
+
+Copied the EXE to
+`patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win_mingw.exe`;
+source and destination hashes match. The primary MSVC EXE was not replaced.
+Patch config SHA256 remained
+`36D271C00D8E13F434233865363F832F3653D56FE07184FD418A20CB0E6517CC`.
+
+## 2026-09-27 X86-07: preserve 386 REP progress across memory faults
+
+Generic MOVS/STOS now commit SI/DI (or ESI/EDI) and CX/ECX after each
+successfully written element. A fault abandons the current element through
+the existing instruction escape; prior iterations remain visible to the
+handler. Non-REP forms do not change the count. Updated the common/operand32
+decoder callers to avoid a second batch decrement; dedicated 8086/286 helpers
+retain their previous count ownership and are not claimed fixed here.
+
+The generic raw RAM span path now declines protected/v86 mode before doing a
+speculative full-batch segment check. That check used to raise #GP before
+earlier valid elements could execute, while raw pointers bypassed paging
+entirely. Protected strings now use checked memory access per element;
+real-mode block copies remain enabled. A protected bulk optimization requires
+a non-faulting page-aware probe, not the previous linear-to-RAM assumption.
+
+Added `tests/cpu386_rep_faults.asm` and its runner: 1080 CPL3 cases with
+nonidentity mappings, both CS/address defaults, all element widths, both DF
+directions, source/destination #GP/#PF, normal/expand-down limits and actual
+IRETD restart after repair. Each fault checks the partial registers/memory
+before repair, then final completion. 864 fault/retry cases and 216 zero-count
+controls; see `tests/README.md` for scope and manual references. The unchanged
+baseline (`860e32a`) fails case 0: ECX=55AA0005, expected 55AA0003. Baseline
+log: patch `diagnostics/compiler-rep-faults-before/pico_286.log`.
+
+Primary specifications checked: Intel 80386 PRM REP and 9.8.13/14, Intel SDM
+325383-060US vol.2B p.4-551 (preserved indexes/count and restart EIP), AMD APM
+vol.3 rev.3.19 section 1.2.6, MOVS/STOS exception tables and legacy IRETD.
+Vendor-authored mirrored manuals were used; the current Intel download link
+returned a web-tool fetch error. No 64-bit-only rules were imported.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_rep_faults.ps1
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_strings.ps1 -Tag rep-faults-wrap-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_rep_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cpu386-rep-faults-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_strings.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag rep-faults-wrap-mingw
+wsl --exec python3 /mnt/c/Work/r36sx_disasm/homebrew/pico_286/tests/audit_cpu_helpers.py --output-dir /mnt/c/Work/r36sx_disasm/patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/diagnostics/x86-audit --case rep16_index_wrap
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag rep-faults-general-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag rep-faults-general-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag rep-faults-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Tag rep-faults-abort
+```
+
+All listed checks passed. MSVC and GCC report `CPU386 REP FAULTS PASS
+cases=1080`, the 576-case index-wrap matrix passes on both, and the 40-case
+instruction-abort ROM and test286 pass on MSVC. General test386 reaches POST
+80:FF on both with unchanged EE SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+The component probe now includes the production REP count helpers and passes.
+This does not close every X86-07 case: split elements, SS overrides,
+real/v86 limits, debug/IRQ interruption, CMPS/SCAS flags and other string
+families remain open. Fixed-16-bit 286 fault progress is also still open.
+
+Build base `860e32a`, dirty=1. MSVC 14.51 x64 `/O2 /Zi /MT`, switch decoder;
+Cygwin MinGW GCC 14.4.0 `-O2 -g -static`, computed goto. Existing warnings
+remain. Logs: patch `diagnostics/x86-audit/build-rep-faults-{msvc,mingw}.log`
+and `diagnostics/compiler-<Tag>/`. NASM 3.01 emits the 64 KiB ROM/listing in
+`build/`; no guest disks are attached.
+
+| File under `build/` | Format / bytes | SHA256 |
+| --- | --- | --- |
+| `pico_286_win.exe` | PE32+ x86-64 / 831488 | `f4874281e441e06a588c99f50aaf1ae2e105c9aa587c5b891d3751920d96ba86` |
+| `pico_286_win_mingw.exe` | PE32+ x86-64 / 3338485 | `1aae3096bbc7095841c03563a9f3ea6c7fcde5e1d34aacb829adcb2c263e5fda` |
+| `cpu386_rep_faults.bin` | raw x86 ROM / 65536 | `d55a1780fc7f4f1d545dfe8a63401b52147fc2bb8ae932dee05207494a8b3877` |
+
+`tools/scan-download.ps1` scanned both EXEs and the new ROM with Defender:
+no threats. Both EXEs and MSVC PDB copied into the active patch; EXE hashes
+match. The runner restored the build config. Patch config was not edited,
+SHA256 `36d271c00d8e13f434233865363f832f3653d56fe07184fd418a20cb0e6517cc`.
+
+## 2026-09-27 X86-06: wrap string indexes between REP elements
+
+The six generic MOVS/STOS helpers now apply the address-size mask after
+every element, rather than waiting until the batch commits SI/DI. Addr32
+remains 32-bit; addr16 wraps independently of the byte/word/dword operand
+width. The fixed-16-bit 8086/286 helpers and block-copy eligibility were not
+changed. References: Intel 80386 PRM chapter 17 MOVS, STOS, REP; AMD APM
+vol.3 rev.3.19 table 1-4, section 1.2.6 and MOVS/STOS entries. URLs and exact
+matrix scope are in `tests/README.md`.
+
+Added `tests/cpu386_strings.asm` and `test_cpu386_strings.ps1`: a 64 KiB
+standalone ROM with 576 protected-mode cases, independent scalar reference
+memory, both code/address defaults, all element widths, both DF directions,
+source/destination wrap, REP 0/1/3/17/2049 and non-REP controls. No disk images
+are attached. The pre-fix binary failed case 0, check 3 (destination bytes),
+recorded in patch `diagnostics/compiler-strings-before/pico_286.log`.
+The component probe previously observed the second source offset 10000h;
+after this fix it observes 0000h and passes.
+
+```powershell
+wsl --exec python3 /mnt/c/Work/r36sx_disasm/homebrew/pico_286/tests/audit_cpu_helpers.py --output-dir /mnt/c/Work/r36sx_disasm/patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/diagnostics/x86-audit --case rep16_index_wrap
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_strings.ps1
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_strings.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cpu386-strings-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag strings-general-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag strings-general-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag strings-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+All tests above passed. The initial sandbox WSL call was denied access to
+the WSL service; the approved retry completed normally. MSVC and GCC both
+reported `CPU386 STRINGS PASS cases=576` and POST 80:FF. The general test386
+EE result remained SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+These regressions do not establish fault restart, overlap, paging, debug
+traps, real/v86 limit behavior or conformance of the other string families.
+
+Build base `53d8eb7`, dirty=1. MSVC 14.51 x64 `/O2 /Zi /MT`, switch dispatch;
+Cygwin MinGW GCC 14.4.0 `-O2 -g -static`, computed goto. Existing compiler
+warnings remain (45 GCC warnings). Build logs are patch
+`diagnostics/x86-audit/build-strings-{msvc,mingw}.log`; runtime logs/frames
+are in the matching `diagnostics/compiler-<Tag>/` directories.
+
+Generated artifacts (SHA256):
+
+| File under `build/` | Format / bytes | SHA256 |
+| --- | --- | --- |
+| `pico_286_win.exe` | PE32+ x86-64 / 830464 | `ea7c858da9af0a2bcf963e36731485b9bbc3e4478876ff81a509a948df056aba` |
+| `pico_286_win_mingw.exe` | PE32+ x86-64 / 3332749 | `427e4d44db4efcb63d87bf4e1cc09a8cab7bc5857c1ca3832797abac1c626278` |
+| `cpu386_strings.bin` | raw x86 ROM / 65536 | `e75bb51b642e762619cd17ecf94f9a1bed02032131d658526aaa821fbdcadfcd` |
+
+`tools/scan-download.ps1` scanned both EXEs and the ROM with Defender: no
+threats. NASM 3.01 emitted the ROM and `build/cpu386_strings.lst`. Both EXEs
+and the MSVC PDB were copied to the active patch; deployed EXE hashes match.
+The runner restored the build config. Patch config remains untouched, SHA256
+`36d271c00d8e13f434233865363f832f3653d56fe07184fd418a20cb0e6517cc`.
+
+## 2026-09-27 Cygwin MinGW build at 4566ad92
+
+Verified the requested compiler path already present in `08acb110`: use
+`-Compiler MinGW` for Cygwin's MinGW-w64 GCC; MSVC remains the default.
+No duplicate backend or CPU changes were needed. Rebuilt base `4566ad92`,
+dirty=1 (pre-existing patch config); unrelated untracked string tests were
+not compiled, edited or staged.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-4566ad92-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-4566ad92-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+Copy-Item -LiteralPath homebrew/pico_286/build/pico_286_win_mingw.exe -Destination patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win_mingw.exe -Force
+```
+
+GCC/G++ 14.4.0, target `x86_64-w64-mingw32`, `-O2 -g`, computed goto,
+static GCC support libraries. Compilation/linking succeeded with 45 warning
+messages. Build log: patch `diagnostics/x86-audit/build-cygwin-4566ad92.log`.
+PE32+ x86-64 EXE: 3,332,237 bytes, SHA256
+`5b842ae83ea8b28f0cadccfb8ccd1a3b738043e74c46d51a38f52bc4fed442f4`.
+Defender found no threats. Imports: dbghelp, GDI32, KERNEL32, msvcrt,
+USER32, WINMM. No Cygwin or additional MinGW runtime DLL imports, consistent
+with [Cygwin FAQ 6.13](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin).
+
+Both BIOS smoke tests reached POST 80:FF and responded to the debug mailbox.
+test386 returned a nonblank 640x480 RGB565 frame; EE output SHA256:
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+Runtime artifacts: patch `diagnostics/compiler-cygwin-4566ad92-{386,286}/`.
+These are build/startup regression checks, not exhaustive CPU conformance.
+Deployed EXE hash matches; existing MSVC EXE was not replaced. No disk images
+were attached. The runner restored the build config. Patch config unchanged,
+SHA256 `36d271c00d8e13f434233865363f832f3653d56fe07184fd418a20cb0e6517cc`.
+
+## 2026-09-27 X86-23: reject register-form far CALL/JMP
+
+The operand32 FF group now rejects register-form /3 (far CALL) and /5 (far
+JMP) immediately after ModRM decode, before any pointer access or stack
+update. The word path already did so. Intel 80386 PRM CALL/JMP encode only
+memory far pointers; PRM 9.8.6 explicitly requires #UD for invalid operand
+types. AMD APM vol.3 rev.3.19 CALL (Far) p.129 and JMP (Far) p.190 confirm
+the same legacy rule. Full source links are in `tests/README.md`.
+
+Added `tests/cpu386_far.asm` and `test_cpu386_far.ps1`. The independent ROM
+checks 1,152 cases over code, operand, address and stack widths: 768 #UD,
+64 #GP(0), 96 read #PF and 224 successful same-ring transfers. It verifies
+CS:EIP, SS:ESP, all GPRs, flags, error frames, CR2, unchanged pointer memory
+and the exact return frame/canaries on the user stack. Target CS.D differs
+from the caller. Real/v86, gate/task transitions and further target/stack
+fault scenarios are explicitly not claimed covered by this matrix.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_far.ps1 -Tag far-before
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_far.ps1 -Tag far-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_far.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag far-mingw
+```
+
+The first command is the expected baseline failure: case 48 (`66 FF D8`)
+delivers #GP instead of #UD. Both rebuilt executables pass all 1,152 cases,
+40 fault cases, 26,528 LEA cases, and original test386. Its EE output remains
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+MSVC test286 also passes (POST FF). Existing build warnings remain.
+
+Source base `c9c35780` plus this change, dirty=1; MSVC `/O2` switch and
+GCC 14.4.0 `-O2 -g` computed goto. Build logs are in patch
+`diagnostics/x86-audit/build-far-{msvc,mingw}.log`; runtime artifacts are
+in `diagnostics/compiler-far-*`. Regression commands use the corresponding
+`test_cpu386_faults.ps1`, `test_cpu386_lea.ps1` and `smoke_windows_build.ps1`
+runners with the `far-` tags, without attaching disks or changing patch config.
+
+| File under `homebrew/pico_286/build/` | Format | Bytes | SHA256 |
+| --- | --- | ---: | --- |
+| `pico_286_win.exe` | PE32+ x86-64, MSVC | 829952 | `3e124a4a5a93f000bdd0e5f4696ad595e2ff9f3acfc86660bfe52145c355db70` |
+| `pico_286_win_mingw.exe` | PE32+ x86-64, GCC | 3332237 | `6e39caa33dd41fe617f2b12eff311c94a5e304ce32a80c279fc9a6ed0f2798b1` |
+| `cpu386_far.bin` | Raw ROM at F0000h | 65536 | `d0aef12d64fe8835651017cb48de55f0f305fde79206887d40bcef768df4850f` |
+
+Defender via `tools/scan-download.ps1` found no threats in all three artifacts.
+Both Windows EXEs and MSVC PDB were copied to the active patch directory.
+No MIPS build, disk-image edits or config changes. X86-23's missing encoding
+checks are now closed; other far-transfer correctness findings remain open.
+
+## 2026-09-27 X86-23: LEA encoding and effective-address matrix
+
+Completed the pending LEA decoder correction and standalone regression ROM.
+The operand32 handler now rejects ModRM register sources with #UD before
+changing a destination; the operand16 handler already rejected them. Intel
+80386 PRM LEA and addressing Tables 17-2/3/4 define the offset/width rules;
+AMD APM vol.3 rev.3.19 pp.195-196 confirms shared legacy behavior. Exact
+links and coverage limits are recorded in `tests/README.md`.
+
+The independent NASM table covers all memory ModRM/SIB encodings, both
+code/operand/address sizes, all GPR destinations, offset overflow and flags,
+plus register-source #UD at CPL3 with null/short/unmapped data segments.
+There are 26,528 cases, not exhaustive input-value or mode coverage. Before
+the fix (after the separate diagnostic fix), case 8 incorrectly completed
+instead of raising #UD. Both MSVC and GCC now pass the full matrix.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_lea.ps1 -Tag lea-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_lea.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag lea-final-mingw
+```
+
+The MSVC `/O2` switch build used base `cd229da7` plus the fix, dirty=1.
+The GCC `-O2 -g` computed-goto build is the artifact in the next compiler
+entry (same source changes). Both pass 40 fault cases, 1,640 POP cases and
+the original test386 with unchanged EE output SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+MSVC test286 also reached POST FF. These tests do not close other stack,
+task, REP, far-transfer or diagnostic issues in the audit.
+
+| File under `homebrew/pico_286/build/` | Format | Bytes | SHA256 |
+| --- | --- | ---: | --- |
+| `pico_286_win.exe` | PE32+ x86-64, MSVC | 829952 | `7d22f6afc738f82f9db1ab7267f68dae935b058471752389c4ef4a260dfda012` |
+| `pico_286_win_mingw.exe` | PE32+ x86-64, GCC | 3332237 | `6e7c1898bc7cdd638963b0b44f87481d5cad4e1efaea1dd8cae43d25e6dfa5d8` |
+| `cpu386_lea.bin` | Raw ROM at F0000h | 65536 | `282368b007a8b852e4fffb22d17703016a09952f9e2bd5d548a29dbbf5a8d4f5` |
+
+Defender scans found no threats in the executables and ROM. Build logs are
+patch `diagnostics/x86-audit/build-lea-{msvc,mingw}.log`; regression results
+are under `diagnostics/compiler-lea-*`. GCC was deployed in the compiler
+task; MSVC EXE/PDB are now copied to the active patch too. No config/disk
+changes and no MIPS build. X86-23 remains open for far CALL/JMP encodings.
+
+## 2026-09-27 Cygwin MinGW requested build: current source verification
+
+The requested compiler option already exists in `08acb110`; no second Cygwin
+backend was added. `-Compiler MinGW` selects Cygwin's native-Windows cross
+compiler; MSVC remains the default. Rebuilt current sources with the installed
+GCC/G++ 14.4.0, target `x86_64-w64-mingw32`, `-O2 -g`, computed goto and
+statically linked GCC support libraries. Source base was `cd229da7`, dirty=1,
+including the pre-existing uncommitted LEA decoder fix. This compiler task
+does not commit or change those CPU/test edits or the user's patch config.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-request-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-request-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+Copy-Item -LiteralPath homebrew/pico_286/build/pico_286_win_mingw.exe -Destination patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win_mingw.exe -Force
+```
+
+Compilation/linking succeeded with 45 existing warning messages. The PE32+
+x86-64 executable is 3,332,237 bytes, SHA256
+`6e7c1898bc7cdd638963b0b44f87481d5cad4e1efaea1dd8cae43d25e6dfa5d8`.
+Defender found no threats. Imports are dbghelp, GDI32, KERNEL32, msvcrt,
+USER32 and WINMM; no Cygwin or additional MinGW runtime DLL is imported.
+This agrees with the cross-compiler distinction documented in the
+[Cygwin FAQ, section 6.13](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin).
+
+Both test386 and test286 reached POST 80:FF, responded to the live debug
+mailbox and returned a 640x480 RGB565 framebuffer (test286 permits blank VGA).
+The test386 frame was nonblank and the EE output SHA256 remained
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+These are compiler smoke checks, not full CPU or DOS/game conformance tests.
+
+Build output is in patch `diagnostics/x86-audit/build-cygwin-request.log`;
+runtime artifacts are in `diagnostics/compiler-cygwin-request-{386,286}/`.
+The named MinGW EXE was deployed to the active patch copy; source and
+destination SHA256 match. The existing MSVC EXE was not replaced. No disk
+images were attached or modified, and no MIPS build was run. The runner
+restored the build config; patch config SHA256 stayed
+`36d271c00d8e13f434233865363f832f3653d56fe07184fd418a20cb0e6517cc`.
+
+## 2026-09-27 X86-33: keep invalid-opcode diagnostics non-faulting
+
+The new LEA matrix exposed a diagnostic failure before its decoder check:
+dumping 256 bytes around a #UD at CS:EIP=001B:0 crossed the short code-segment
+limit and raised #GP, replacing the intended exception. The invalid-opcode
+header/dump and first-PM-fault message now use a shared code-byte peek with
+read-only page translation and a non-faulting CS-limit check. Instruction
+tracing reuses it. Unavailable bytes display as FF; these peeks do not update
+CR2 or page A/D bits. Other raw physical diagnostic readers and MMIO read-side
+effects remain open in X86-33.
+
+Added five focused cases to `cpu386_faults.asm` (40 total): a two-byte code
+segment and #UD next to missing preceding/following pages in CS.D=0/1. Every
+instruction byte is accessible. The test checks original #UD delivery, its
+no-error-code frame, exact fault CS:EIP, registers/flags and unchanged CR2.
+The prior EXE fails the first short-CS case with #GP. Both rebuilt compilers
+pass all 40 cases. The separate in-progress LEA matrix now advances to its
+known operand32 invalid-ModRM failure (case 8); it is not claimed to pass yet.
+The architectural contract is Intel 80386 PRM 9.8.6/14; source links and
+remaining coverage limitations are in `tests/README.md`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Tag dump-boundary-before
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Tag dump-boundary-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag dump-boundary-mingw
+```
+
+The first command is the expected fail-before test. Builds use base `f8849845`
+plus this change, dirty=1: MSVC `/O2` switch and GCC `-O2 -g` computed goto.
+Existing warnings remain. Build logs are patch
+`diagnostics/x86-audit/build-dump-boundary-{msvc,mingw}.log`; run artifacts are
+in `diagnostics/compiler-dump-boundary-*`. Initial LEA investigation logs are
+`diagnostics/compiler-lea-before/` and `compiler-lea-after-dump-fix/`.
+
+| File under `homebrew/pico_286/build/` | Format | Bytes | SHA256 |
+| --- | --- | ---: | --- |
+| `pico_286_win.exe` | PE32+ x86-64, MSVC | 829952 | `96cc68718fb825003d90189e24663ed589602e0dc73393680c64b276741443d1` |
+| `pico_286_win_mingw.exe` | PE32+ x86-64, GCC | 3330750 | `0cec1334a82f17e48004c0b0ed2e27fcdecd50612e4096ffa6ea96829c681bb7` |
+| `cpu386_faults.bin` | Raw 80386 ROM at F0000h | 65536 | `e82aea60c324e7f00d06d1852e2d4e651419e2114d2e2208c876e91cd93c05b3` |
+
+Defender via `tools/scan-download.ps1` found no threats in all three artifacts.
+No patch deployment yet, no patch config or disk changes, no MIPS build.
+The shared runner restores the build config; the full CPU-test goal is open.
+
+## 2026-09-27 X86-23: reject undefined operand32 POP encodings
+
+The operand32 dispatcher omitted the ModRM group check already present in
+the word dispatcher. It now rejects `8F /1..7` before reading the stack.
+Intel 80386 PRM POP defines only `/0`; section 9.8.6 specifies #UD without
+an error code for invalid encodings. AMD APM vol.3 rev.3.19 pp.246-247
+confirms the legacy POP encoding. Links are in `tests/README.md`; later XOP
+instruction escapes are not relevant to this 386 target.
+
+Extended the POP ROM from 800 to 1640 cases: all seven invalid groups with
+register, addr16 and addr32 memory forms, both operand/code/stack widths and
+the same five memory states. Valid cases remain as controls. Invalid cases
+require #UD, unchanged architectural data and a faulting-IP/old-ESP frame,
+even when the source stack is unavailable. The old MSVC EXE fails case 3Dh
+(`66 8F C8`) at the vector check: it executes POP and reaches INT 30h with
+ESP=6104h, rather than #UD with ESP=6100h. Both rebuilt compilers pass all
+1640 cases. LEA and far CALL/JMP checks remain open in X86-23.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_pop.ps1 -Tag pop-invalid-before
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_pop.ps1 -Tag pop-invalid-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_pop.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag pop-invalid-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag pop-invalid-test386-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag pop-invalid-test386-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag pop-invalid-test286-msvc -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+```
+
+The first command is the expected fail-before check. Original test386 still
+reaches FF on both compilers with EE SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`;
+test286 reaches PASS/FF in CPU80286 mode on MSVC. This is not complete CPU
+conformance: segment POP and the other documented instruction gaps remain.
+
+MSVC `/O2` switch and GCC `-O2 -g` computed-goto builds used base `29e0f28`
+plus this fix, dirty=1; existing warnings remain. Build logs are patch
+`diagnostics/x86-audit/build-pop-invalid-{msvc,mingw}.log`. Runtime artifacts
+are under `diagnostics/compiler-pop-invalid-*`.
+
+| File under `homebrew/pico_286/build/` | Format | Bytes | SHA256 |
+| --- | --- | ---: | --- |
+| `pico_286_win.exe` | PE32+ x86-64, MSVC | 830976 | `0c595d567a4eccac2156b0adb665ea37e26ffcaa76d44f46231385ea1bf30c4d` |
+| `pico_286_win_mingw.exe` | PE32+ x86-64, GCC | 3336317 | `0b474c49e6b5f355750d1491bd6c8e0253e17bb063c4e9097c9c986de97934ca` |
+| `cpu386_pop.bin` | Raw 80386 ROM at F0000h | 65536 | `54c6463d1166b5b2a1b8b3e0305dfb3df924e313c320cd1ea2181fc52133c6d3` |
+
+Defender (`tools/scan-download.ps1`) found no threats in all three files.
+Copied both EXEs and the matching MSVC PDB to the active patch and verified
+the EXE hashes. Build config was restored by each test; patch config remains
+unchanged (SHA256 `36d271c0...`) and unstaged. No disk-image changes, default
+test BIOS replacement, downloads or MIPS build.
+
+## 2026-09-27 X86-05: restartable 386 POP memory destinations
+
+POP r/m16/r/m32 previously advanced SP/ESP before attempting the destination
+write. A destination #PF therefore saved the wrong stack pointer. The new
+386-only helper reads the source, computes the destination using the updated
+ESP, restores the original ESP before faultable checks/writes, and commits
+the pointer only on success. Register POP (including SP/ESP) retains its
+existing ordering. Fixed-16-bit 8086/286 cores are unchanged. Split-page stores,
+segment POP, POPF and compound stack operations still need separate work.
+
+Added `tests/cpu386_pop.asm` and its PowerShell runner: 800 valid-encoding
+cases varying operand size, CS.D, SS.B, register/memory destinations and
+source/destination #SS/#PF. The independent oracle checks the exception frame,
+registers, arithmetic flags, exact data CR2 and byte-level memory canaries.
+See `tests/README.md` for the matrix and Intel/AMD source links. Original
+Intel 80386 PRM POP and 9.1 define the restart contract; Intel SDM POP clarifies
+non-wrapping ESP-based addressing; AMD APM vol.3 rev.3.19 pp.246-247 is the
+legacy-mode cross-check. No newer AMD64 behavior is added.
+
+The unchanged old MSVC binary failed case 1F0h, check 4: a write #PF saved
+ESP=6102h instead of 6100h. Both rebuilt executables pass all 800 cases.
+The 35-case fault ROM and 864-case PUSH ROM pass on both compilers. Original
+test386 reaches FF on both with unchanged EE output hash `f09ab657...`; the
+MinGW test286 smoke passes as documented in the compiler entry below.
+These checks do not establish full instruction conformance.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_pop.ps1 -Tag pop-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_pop.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag pop-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Tag pop-faults-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag pop-faults-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_push.ps1 -Tag pop-push-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_push.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag pop-push-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag pop-test386-msvc
+```
+
+MSVC `/O2` switch and GCC `-O2 -g` computed-goto builds used base `a0be092c`
+plus this change (dirty=1); existing warnings remain. Build logs are patch
+`diagnostics/x86-audit/build-pop-{msvc,mingw}.log`; test logs/frames are
+`diagnostics/compiler-pop-*` and `compiler-cygwin-final-*`.
+
+| File under `homebrew/pico_286/build/` | Format | Bytes | SHA256 |
+| --- | --- | ---: | --- |
+| `pico_286_win.exe` | PE32+ x86-64, MSVC | 830976 | `6c4723fbc1adfde97bd2ba1423227a0641bfd1df6e4b795c9e91c9b906ac480d` |
+| `pico_286_win_mingw.exe` | PE32+ x86-64, GCC | 3336317 | `d0de223b94fc5dec2a0edef3a5b829d9af809d0a226f866ad4db5a551f850165` |
+| `cpu386_pop.bin` | Raw 80386 ROM at F0000h | 65536 | `ea25392dd8ba374f7d0f14a60ee63eb72659764e3d76d1b14e49a19170352700` |
+
+Defender through `tools/scan-download.ps1` found no threats in both EXEs and
+the new ROM. MinGW was already copied to the patch during compiler checking;
+the main patch MSVC executable is left unchanged until the next fix is tested.
+No disks, patch config or MIPS binaries were changed by this CPU work.
+
+## 2026-09-27 Cygwin MinGW final build verification
+
+Completed the pending MinGW build and checked the current executable for the
+requested Windows compiler workflow. Compiler selection already exists in
+`08acb110`: MSVC remains the default; `-Compiler MinGW` uses Cygwin's
+`x86_64-w64-mingw32-gcc/g++`. No additional build-script change was needed.
+This artifact uses base `a0be092c` with the existing uncommitted POP CPU edits
+(dirty=1). Those source/test edits were preserved and are not part of this
+compiler-verification commit.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-final-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag cygwin-final-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+Copy-Item -LiteralPath homebrew/pico_286/build/pico_286_win_mingw.exe -Destination patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win_mingw.exe -Force
+```
+
+GCC 14.4.0, target `x86_64-w64-mingw32`, `-O2 -g`, computed goto and
+static GCC support libraries. Build/link succeeded with existing warnings.
+Output: PE32+ x86-64, 3336317 bytes, SHA256
+`d0de223b94fc5dec2a0edef3a5b829d9af809d0a226f866ad4db5a551f850165`.
+The patch copy is byte-identical; the main MSVC executable was not replaced.
+Defender found no threats. Imports are dbghelp, GDI32, KERNEL32, msvcrt,
+USER32 and WINMM; no Cygwin or extra MinGW runtime DLL is required.
+
+Both ROM smoke checks reached POST `80:FF` and answered register/framebuffer
+queries. test386 produced a nonblank 640x480 RGB565 frame and EE output SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+test286 printed PASS in CPU 80286 mode (its frame may be blank). These checks
+confirm build/runtime operation, not full instruction or DOS compatibility.
+Logs are in patch `diagnostics/x86-audit/build-pop-mingw.log` and
+`diagnostics/compiler-cygwin-final-{386,286}/`.
+
+The build config was restored by the runner. Patch config remains unchanged
+(SHA256 `36d271c00d8e13f434233865363f832f3653d56fe07184fd418a20cb0e6517cc`)
+and unstaged. No disks were attached or edited, no packages downloaded, and
+no MIPS build performed.
+
+## 2026-09-27 X86-05: preserve SP/ESP on faulting 386 PUSH
+
+The shared 386 word/dword push helpers decremented SP/ESP before attempting
+the stack store. A restartable #SS/#PF therefore saved the already-decremented
+pointer in the ring-transition frame. Stage the new pointer locally and commit
+it only after putmem succeeds; the existing instruction escape handles the
+failure path. SS.B still chooses pointer width independently of operand size.
+The specialized 8086/286 helpers are unchanged. Compound stack rollback and
+split-page partial writes remain open, as recorded in the source audit.
+
+Added `tests/cpu386_push.asm` and `tests/test_cpu386_push.ps1`: 864 integrated
+cases (27 PUSH/PUSHF forms, two operand/code/stack widths, four stack states).
+Each case executes at CPL3 with exception/completion delivery onto a
+supervisor-only CPL0 TSS stack. Assertions cover the written value, register
+and arithmetic-flag preservation, saved CS:EIP/SS:ESP, error code, exact
+data CR2 and adjacent canaries. See `tests/README.md` for the exact matrix,
+failure identifiers and remaining coverage gaps. References checked: original
+Intel 80386 PRM PUSH, PUSHF, 9.1 and 9.8.12/14; AMD APM vol.3 rev.3.19
+PUSH/PUSHF pp.258-262. Legacy semantics only; links are in that README.
+
+Before the fix, the ROM passes 216 successful-write cases and fails case D8h,
+check 4: PUSH AX raises #SS but the frame contains SP=60FEh instead of 6100h.
+This failure was repeated with the final ROM against the older patch EXE.
+Both rebuilt MSVC and GCC executables pass all 864 cases. The existing
+35-case fault ROM also passes both. Original test386 reaches POST FF on both
+and retains EE output SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+test286 reaches its PASS/FF marker in CPU 80286 mode on MSVC. These results
+do not establish complete instruction conformance; existing unrelated audit
+failures and untested stack scenarios are not closed by this commit.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_push.ps1 -Tag push-msvc-final
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_push.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag push-mingw-final
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Tag push-faults-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag push-faults-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag push-test386-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag push-test386-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag push-test286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_push.ps1 -Exe patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe -Tag push-final-fixture-before
+```
+
+The last command is an expected failure and used the old patch binary before
+deployment. Builds use MSVC `/O2` (switch) and GCC `-O2 -g` (computed goto),
+base commit `8a028d8` plus this change, dirty=1. Existing compiler warnings
+remain. Build logs: patch `diagnostics/x86-audit/build-push-{msvc,mingw}.log`;
+test logs/frames: `diagnostics/compiler-push-*`.
+
+| File under `homebrew/pico_286/build/` | Format | Bytes | SHA256 |
+| --- | --- | ---: | --- |
+| `pico_286_win.exe` | PE32+ x86-64, MSVC | 830464 | `6fe797ae49dbe290b766e3abb744639804709590b6e676e211d1f8f8e347e53b` |
+| `pico_286_win_mingw.exe` | PE32+ x86-64, GCC | 3330574 | `dc2c2b52add757cbf94e959b0a3cbf2cd594d00d9adaf7adcccb9bd7d082f211` |
+| `cpu386_push.bin` | Raw 80386 ROM at F0000h | 65536 | `d4551668e19235d3625a937b31b38fa1aae5b6d6b7c7f55af7775ba751c449b4` |
+
+`tools/scan-download.ps1` / Defender found no threats in both EXEs and the
+new ROM. Copied both EXEs and the matching MSVC PDB to the active patch;
+no ROM replacement, MIPS build, downloads or disk-image edits. Patch config
+remains unchanged (SHA256 `36d271c0...`) and unstaged. Full 386 test coverage
+remains the active goal, not a completion claim for these two ROMs.
+
+## 2026-09-27 X86-33: non-faulting instruction trace lookahead
+
+Instruction tracing used architectural `getmem8` to display eight bytes.
+Peeking into an absent following page could raise #PF before a valid INC
+completed. The trace now uses the existing read-only page-table walker and
+physical reads; inaccessible bytes display as FF without exception delivery
+or page A/D updates. Other diagnostic readers remain an open X86-33 item.
+
+Added an integrated boundary case to `tests/cpu386_faults.asm` (35 cases).
+The first fixture incorrectly left FE000h unmapped from the prior opcode
+fetch case; restored that PTE and reload CR3 before testing INC at FEFFFh.
+With the corrected fixture, the older patch MSVC EXE fails at saved EIP
+EFFFh. Both current MSVC and GCC builds pass, execute INC EDI to 3334h and
+save EIP F000h for the next fetch fault. Instruction-fetch CR2 is asserted
+at page precision, not a guessed byte-fetch ordering; data-load CR2 and
+saved instruction EIP remain exact. See Intel 80386 PRM 9.8.14 and the scope
+notes/source links in `tests/README.md`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Exe patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe -Tag trace-fixed-fixture-before
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Tag trace-fixed-fixture-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag trace-fixed-fixture-mingw
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/cpu386_faults.bin
+```
+
+The 65536-byte ROM SHA256 is
+`c6c39fc674396bdae6d1ac1b7932e2d0bf84efe5785eed93638e629e6d21365e`;
+Defender found no threats. MSVC EXE SHA256 is
+`f39c9a7515691eab338ebf3924af7bf11e812dda71133d13a5adca0d86560541`;
+GCC EXE is the `b37679e6...` artifact documented below. MSVC `/O2` build
+logs are `diagnostics/x86-audit/build-trace-msvc*.log`: the first attempt
+referenced a nonexistent physical-read helper and failed to link; replacing
+it with the existing physical backend made the final build succeed. GCC
+`-O2` was rebuilt and old test386/test286 smoke-checked in the preceding
+compiler verification entry. Diagnostics for this regression are under
+`diagnostics/compiler-trace-fixed-fixture-*`. No disk image or patch config
+changes. This commit completes the trace regression, not all CPU tests.
+
+## 2026-09-27 Cygwin MinGW request: rebuild and 286/386 smoke checks
+
+Confirmed that the requested compiler option is already implemented by
+`08acb110`: `-Compiler MinGW` selects Cygwin's MinGW-w64 cross-compiler,
+while MSVC remains the default. No further compiler-selection code change
+was necessary. Rebuilt the current working tree at `1a3b1f80` (dirty=1),
+preserving the pre-existing CPU/test edits and patch configuration. This
+binary includes the existing uncommitted CPU trace change; the unrelated
+in-progress fault-test ROM was neither modified nor used for this check.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag mingw-recheck-386
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag mingw-recheck-286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+Copy-Item -LiteralPath homebrew/pico_286/build/pico_286_win_mingw.exe -Destination patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win_mingw.exe -Force
+```
+
+GCC 14.4.0, target `x86_64-w64-mingw32`, `-O2 -g`, computed goto and
+static GCC support libraries. Compilation/linking succeeded with 45 existing
+warning diagnostics; this was not a warning-cleanup task. Output is PE32+
+x86-64, 3328014 bytes, SHA256
+`b37679e6b7daa39513c37a13885ca0459ed903d6ecb515ccb43629b7db7cfc54`.
+The patch copy has the same hash. Defender found no threats. Imports are
+dbghelp, GDI32, KERNEL32, msvcrt, USER32 and WINMM only: no `cygwin1.dll`
+or extra MinGW runtime DLLs. Rechecked the distinction between the Cygwin
+compiler host and native Windows target against the
+[official Cygwin FAQ, section 6.13](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin).
+
+Both smoke tests reached POST `80:FF` and answered register/framebuffer
+queries. test386 produced a nonblank 640x480 RGB565 frame and the same EE
+output SHA256 as the earlier compiler checks:
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+test286 emitted its PASS message in CPU 80286 mode; its port-only output
+permits a blank frame. These are build/runtime smoke checks, not complete
+instruction conformance or DOS application tests.
+
+Diagnostics are under the active patch's `diagnostics/`:
+`x86-audit/build-mingw-recheck.log` and `compiler-mingw-recheck-{386,286}/`.
+The test runner restored the build configuration. Patch configuration hash
+remained `36d271c00d8e13f434233865363f832f3653d56fe07184fd418a20cb0e6517cc`;
+no disk images were attached or edited. The MSVC executable was not replaced.
+No downloads, package installation, MIPS build or guest-code changes.
+
+## 2026-09-27 X86-04: stop opcodes after exception delivery
+
+Added an instruction escape boundary to the 286/386 interpreter. `setjmp`
+runs once per quantum; exception delivery uses `longjmp` to abandon the
+faulting opcode and all older nested-delivery frames. The handler remains
+installed, the stale instruction debug-trap epilogue is skipped, and internal
+delivery/watchpoint-suppression state is restored. The loop counter is copied
+before the jump and reassigned after it, avoiding C's indeterminate-local
+rule. All interpreter exits release the escape context. The 8086 core does
+not install it. A latched triple fault stops further dispatch until reset.
+
+This is a shared abort foundation, not a blanket guest snapshot rollback.
+Stack/REP/RMW/task restart details remain open in `TODO_X86_SOURCE_AUDIT.md`.
+References and exact test scope are recorded in `tests/README.md`: Intel
+80386 PRM 9.1, 9.8 and MOV; AMD APM vol. 3 rev. 3.19 MOV pp. 213-215.
+
+Added `tests/cpu386_faults.asm` and `tests/test_cpu386_faults.ps1`. The
+standalone ROM exercises production decode, segmentation, paging and IDT
+delivery. The old MSVC EXE failed the first null-DS byte MOV: EAX changed
+after #GP delivery. Both rebuilt compilers pass all 34 cases, including
+word/dword and address-size overrides, immediate/opcode fetch #PF, TF and
+nested #DF delivery. POST 190h holds the zero-based case index; success
+requires both POST 80:FF and `CPU386 FAULTS PASS cases=34`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Tag fault-msvc-final
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_faults.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag fault-mingw-final
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag fault-test386-msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag fault-test386-mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag fault-test286 -CpuModel 80286 -Rom homebrew/pico_286/build/test286.bin -SuccessMessage 'test386: PASS' -AllowBlankFrame
+wsl --exec python3 /mnt/c/Work/r36sx_disasm/homebrew/pico_286/tests/audit_cpu_helpers.py --output-dir /mnt/c/Work/r36sx_disasm/patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/diagnostics/x86-audit
+```
+
+MSVC `/O2` (switch) and GCC `-O2` (computed goto) builds succeeded, with
+existing warnings. The old test386 also reaches POST FF on both, and its
+EE output remains SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`.
+test286 reaches PASS/FF with CPU 80286. Its first smoke run correctly reached
+PASS but failed the unrelated nonblank-frame assertion: this ROM only prints
+to ports. Added the explicit `-AllowBlankFrame` option, retaining dimension,
+mailbox, POST and text checks; the subsequent run passed. Other runs still
+require a nonblank frame. UBSan probes retain 9 passing groups and 3 known
+failures (signed BT indexes and REP addr16 wrap), so full conformance is not
+claimed. Initial NASM assembly needed a label-to-scalar expression fix.
+
+Artifacts built from `c6801ce` plus these changes (dirty=1):
+
+| File under `homebrew/pico_286/build/` | Format | Bytes | SHA256 |
+| --- | --- | ---: | --- |
+| `pico_286_win.exe` | PE32+ x86-64, MSVC | 830464 | `afd89d7cc55e10c6ac16c1b1f1695a3e79e27ba45d6d49cb2bcbf790e6d9358b` |
+| `pico_286_win_mingw.exe` | PE32+ x86-64, GCC | 3327037 | `0250075373aaf48b7d6489a11cb5ab35370d4221472f35fce250ba1f620f7f37` |
+| `cpu386_faults.bin` | 80386 raw ROM, F0000h | 65536 | `21a28fe8cbe12c742318f1694c5f2501f2bc107a936f586a845adb0ac7ad506b` |
+
+Defender via `tools/scan-download.ps1` found no threats in both EXEs and the
+ROM. Copied both EXEs and the MSVC PDB to the active patch; did not change
+its config or attach/edit disks. The default ROM was not replaced. Logs and
+frames are under patch `diagnostics/compiler-fault-*`; build logs are
+`diagnostics/x86-audit/build-fault-{msvc,mingw}.log`. No downloads or MIPS
+build. The broad CPU goal remains active; this fixes one shared failure
+mechanism and adds executable coverage, not a test for every instruction.
+
+## 2026-09-27 Cygwin MinGW rebuild from committed compiler support
+
+Reverified the requested Cygwin MinGW-w64 path from commit `08acb110` with
+the installed GCC `14.4.0`, target `x86_64-w64-mingw32`, `-O2 -g`, static
+GCC support libraries and computed-goto dispatch. MSVC remains the default.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File tools/scan-download.ps1 homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag mingw-08acb110
+tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+```
+
+Build and link succeeded; existing source warnings remain. The PE32+ x86-64
+EXE is 3335781 bytes, SHA256
+`12be7926905d2535ae03758d9d7ea167663d4f696ce25775482e3e150564b25a`.
+The active patch's `pico_286_win_mingw.exe` is byte-identical. The default
+MSVC `pico_286_win.exe` was not replaced. Defender found no threats.
+Imports are dbghelp, GDI32, KERNEL32, msvcrt, USER32 and WINMM only;
+there is no Cygwin or extra MinGW runtime DLL dependency.
+
+The smoke test reached POST `80:FF`, responded to register/frame queries,
+and produced a nonblank 614400-byte RGB565 frame. CR0 was `80000011`
+(protected mode and paging). The POST EE output SHA256 was
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`,
+matching the earlier MSVC/Zig/MinGW runs. This is not full instruction or
+DOS application conformance coverage. No disk images were attached.
+Both build and patch config hashes are unchanged after the test; the
+user's pre-existing patch config edit remains unstaged.
+
+Diagnostics: patch `diagnostics/x86-audit/build-mingw-08acb110.log` and
+`diagnostics/compiler-mingw-08acb110/`. No downloads or MIPS rebuild.
+
+## 2026-09-27 Selectable Windows compilers: MSVC, Zig, Cygwin MinGW-w64
+
+Added `-Compiler MSVC|Zig|MinGW`, with MSVC as the default. MSVC is discovered
+through Visual Studio's `vswhere` and developer shell; MinGW accepts
+`-CygwinRoot` and otherwise searches `tools/cygwin64` and `C:/cygwin64`.
+Object directories are separated by compiler. The MIPS/WSL build is unchanged.
+
+MSVC portability work preserves the existing guest data layout: scoped packing
+pragmas and alignment macros, static assertions for SFT/XMS offsets and sizes,
+C linkage for CPU/OPL state, externally visible audio sample functions,
+explicit C switch labels instead of GNU case ranges, and Win32 replacements
+for directory scanning, bit scans, atomic exchange and memory fences. MSVC
+uses switch dispatch; Zig/MinGW retain computed goto by default. Debug logs
+now identify the Windows compiler. Guest instruction semantics are unchanged.
+
+Toolchains and references:
+
+- Visual Studio Community 18, MSVC toolset `14.51.36231`, Windows SDK
+  `10.0.26100.0`; `/std:c11`, `/std:c++14`, `/MT /Zi /O2`, linker `/DEBUG`.
+  [Developer shell](https://learn.microsoft.com/en-us/dotnet/framework/tools/developer-command-prompt-for-vs),
+  [C11 mode](https://learn.microsoft.com/en-us/cpp/build/reference/std-specify-language-standard-version),
+  [packing](https://learn.microsoft.com/en-us/cpp/preprocessor/pack),
+  [alignment](https://learn.microsoft.com/en-us/cpp/cpp/align-cpp),
+  [InterlockedExchange](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-interlockedexchange),
+  [MemoryBarrier](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-memorybarrier).
+- Existing Zig `0.16.0`, target `x86_64-windows-gnu`, debug `-O2`.
+- Cygwin setup `2.937` installed locally under ignored `tools/cygwin64`, with
+  no administrator elevation, global PATH change, shortcuts, or root-directory
+  registry registration. MinGW-w64 GCC `14.4.0`, binutils `2.47`, headers/runtime
+  `14.0.0`, winpthreads `14.0.0`. Target checked as `x86_64-w64-mingw32`;
+  `-std=gnu11`, `-std=gnu++14`, `-O2 -g`, `-static` at link time.
+  [Cygwin installation](https://cygwin.com/install.html),
+  [native Windows cross-compilers](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin),
+  [GCC response files](https://gcc.gnu.org/onlinedocs/gcc/Overall-Options.html).
+  `cygpath` and quoted response files preserve paths and string-valued macros
+  across PowerShell/Win32/Cygwin argument parsing.
+
+Downloads and security:
+
+- Installer: `https://cygwin.com/setup-x86_64.exe`, saved in `tools/downloads`.
+  SHA512 matched `https://cygwin.com/sha512.sum`:
+  `6acea47c59781c9e7f544a18d53935d59df6e44d5d52ac95ee165671b8e388820455eebf30ccc7d254b00c3d0eb694269a0f8dc84b17944c1f355dac9c5aafcc`.
+- Package mirror: `https://mirrors.kernel.org/sourceware/cygwin/`; setup's
+  signature verification was left enabled. Cache: `tools/downloads/cygwin`.
+  Used `--no-admin --no-write-registry --no-shortcuts --quiet-mode hidden`,
+  separate `--download` / `--local-install`, `--root` / `--local-package-dir`,
+  and packages `mingw64-x86_64-gcc-core,mingw64-x86_64-gcc-g++,mingw64-x86_64-binutils,mingw64-x86_64-winpthreads`.
+- `tools/scan-download.ps1` / Defender reported no threats for the installer,
+  package cache, installed tool directory (including the completed install),
+  and the MSVC, Zig and MinGW generated executables.
+- Initial sandboxed network access failed. A download retry succeeded; the
+  first local installation left missing dependencies/postinstall errors, fixed
+  by rerunning local setup with explicit winpthreads. Final setup returned 0.
+  Setup logs remain in `tools/cygwin64/var/log`.
+
+Build and verification commands (from the repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -DebugLog
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler MinGW -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_mingw.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/build_pico_286_windows.ps1 -Compiler Zig -DebugLog -NoPatchCopy -Out C:/Work/r36sx_disasm/homebrew/pico_286/build/pico_286_win_zig.exe
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -Tag msvc
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag mingw
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/smoke_windows_build.ps1 -Exe homebrew/pico_286/build/pico_286_win_zig.exe -Tag zig
+tools/cygwin64/bin/x86_64-w64-mingw32-objdump.exe -p homebrew/pico_286/build/pico_286_win_mingw.exe
+```
+
+All three compile/link successfully and run the existing `test386.bin` to
+POST `80:FF`, with protected mode and paging active. Their POST EE result files
+match byte for byte (SHA256
+`f09ab657081f52c559a8b64f843b8293b4cff0da164893dbd904822c81c04a19`).
+Debug mailbox register/frame queries work; each nonblank frame contains 614400
+RGB565 bytes (640x480). Tests attach no disk images, temporarily replace only
+the build-directory config, and restore its original bytes in `finally`.
+The active patch config and MIPS executable are untouched. This comparison
+does not certify complete CPU conformance or validate Doom/disk/audio behavior.
+
+Final generated PE32+ x86-64 artifacts (pre-commit verification builds identify
+base `021a021e69c1`, dirty=1):
+
+| Build file | Bytes | SHA256 |
+| --- | ---: | --- |
+| `build/pico_286_win.exe` (MSVC) | 829440 | `cc9bb1d7b5d3aa7cbf49c378efc6019ff3875c8668695131e3ff6513c6728198` |
+| `build/pico_286_win_mingw.exe` | 3335781 | `7cb779692a66fe53df1098ddd32926b17c4fd17c2e5c64ee0b0307c2dd122a8a` |
+| `build/pico_286_win_zig.exe` | 975872 | `534d433cf690074922769fcdf48aeb4eb9e2f7e0a6e0f7402549078d8d9fa88d` |
+
+Deployed MSVC EXE and matching `pico_286_win.pdb` (8159232 bytes) to the active
+patch, plus the MinGW EXE under `pico_286_win_mingw.exe`. EXE copy hashes match.
+MinGW imports only dbghelp, GDI32, KERNEL32, msvcrt, USER32 and WINMM; no Cygwin
+or extra MinGW runtime DLLs. MSVC imports only system Windows DLLs as well.
+
+Build logs are in patch `diagnostics/x86-audit/build-{msvc,msvc-final,zig,mingw}.log`;
+runtime logs, register reports, frames and ROM outputs are in
+`diagnostics/compiler-{msvc,zig,mingw}`. Early MSVC attempts exposed GNU syntax,
+CRT declarations and linkage differences; early MinGW attempts exposed argv
+quoting, include-path and missing winpthreads issues, all resolved for these
+builds. Existing narrowing/unused/format/possible-uninitialized warnings remain;
+this was not a general warning-cleanup task. The smoke harness also needed
+shared log reads and result hashing after process shutdown for MSVC's CRT.
+`git diff --check` and the project skill validator passed. No MIPS rebuild.
+
+## 2026-09-27 X86-03: preserve XCHG operand addresses
+
+Reordered XCHG byte/word/dword handlers to commit the r/m operand before
+changing the source register. Both EA evaluations now use the original
+registers. Added local abort checks for decode/read/write failures; those
+checks compile out in the specialized 8086 core.
+
+References: [Intel 80386 PRM XCHG](https://pdos.csail.mit.edu/6.828/2005/readings/i386/XCHG.htm)
+and [AMD APM vol. 3 rev. 3.19, XCHG pp. 316-317](https://kib.kiev.ua/x86docs/AMD/AMD64/24594_APM_v3-r3.19.pdf).
+
+Expanded the production-source probes to cover 8/16/32-bit operands, both
+address widths, high-byte aliases, all register/register pairings, flag
+preservation and injected decode/read/write faults. The original handlers
+failed both the address regression and the first byte-alias case. Fixed
+handlers pass all 384 added cases and the original address regression.
+
+```powershell
+wsl --exec python3 /mnt/c/Work/r36sx_disasm/homebrew/pico_286/tests/audit_cpu_helpers.py --output-dir /mnt/c/Work/r36sx_disasm/patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/diagnostics/x86-audit
+```
+
+Full suite: 9 groups pass, 3 still fail for the separately tracked signed BT
+index and REP addr16 wrap bugs. GCC/UBSan compiles the verbatim handler slices;
+memory and exception services remain test stubs, not an integrated CPU run.
+Temporary artifacts are deleted. No downloaded tools, new ROMs or image edits.
+The user requested MSVC instead of Zig while this fix was in progress; the
+Windows compiler migration and its integration build are a separate change.
+
+## 2026-09-27 X86-02: IDIV32 overflow and dividend construction
+
+Added the INT64_MIN/-1 guard before host division, and changed the F7 /7
+EDX:EAX concatenation to unsigned shifting followed by signed interpretation.
+This fixes both UBSan-reproduced errors without using 128-bit arithmetic in
+the emulator. The tests alone use a 128-bit oracle on the WSL host.
+
+Reference: Intel 80386 PRM IDIV and AMD APM vol. 3 revision 3.19, IDIV
+pp. 162-164, linked in the X86-01 entry and the audit TODO. Only their shared
+16/32-bit legacy semantics are applied.
+
+Verification command:
+
+```powershell
+wsl --exec python3 /mnt/c/Work/r36sx_disasm/homebrew/pico_286/tests/audit_cpu_helpers.py --output-dir /mnt/c/Work/r36sx_disasm/patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/diagnostics/x86-audit --case idiv16_overflow --case idiv16_boundaries --case idiv32_overflow --case idiv32_boundaries --case idiv32_dividend_assembly --case conditions --case adc_sbb8
+```
+
+All seven groups pass, including 100,680 IDIV32 helper/opcode cases and the
+IDIV16 regressions. Both IDIV32 overflow and negative-shift probes failed before
+the fix. Temporary local probe artifacts were removed; no tools were downloaded.
+
+The first Windows build attempt hit Zig global-cache `AccessDenied`; the retry
+uses a workspace-local cache. Full output is in the patch diagnostics directory
+at `x86-audit/build-idiv32.log` (not staged).
+
+```powershell
+$env:ZIG_GLOBAL_CACHE_DIR = 'C:\Work\r36sx_disasm\homebrew\pico_286\build\zig-cache'
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+```
+
+Retry succeeded (debug/O2, x86-64 PE), with existing source warnings and
+nullability warnings while populating Zig's new runtime cache.
+`build/pico_286_win.exe`: 976384 bytes, SHA256
+`ace6094b0b2baa2d3d79dff5b801fd30891a7137eabb68d237c833339715eaca`.
+No new antivirus scan was performed on this local build. No patch EXE,
+configuration or disk-image changes; remaining CPU audit items stay open.
+
+## 2026-09-27 X86-01: IDIV16 host-overflow guard
+
+Fixed `op_idiv16` to report guest #DE before evaluating INT32_MIN / -1 in C.
+The quotient range and guest error helper are unchanged. Added selectable
+audit probes and 1,376,256 dividend/divisor checks, including zero divisors,
+signed remainders, quotient limits and unchanged AX/DX on failure.
+
+References: [Intel 80386 PRM, IDIV](https://pdos.csail.mit.edu/6.828/2005/readings/i386/IDIV.htm)
+and [AMD APM vol. 3, revision 3.19, IDIV pp. 162-164](https://kib.kiev.ua/x86docs/AMD/AMD64/24594_APM_v3-r3.19.pdf).
+AMD was used only for the common legacy operand behavior, not later CPU features.
+The current AMD download URL returned HTTP 404, so the AMD-authored archived
+manual was consulted instead. No executable tools were downloaded.
+
+Commands:
+
+```powershell
+wsl --exec python3 /mnt/c/Work/r36sx_disasm/homebrew/pico_286/tests/audit_cpu_helpers.py --output-dir /mnt/c/Work/r36sx_disasm/patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/diagnostics/x86-audit --case idiv16_overflow --case idiv16_boundaries --case conditions --case adc_sbb8
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog -NoPatchCopy
+```
+
+The new boundary probe first reproduced the UBSan division error. After the
+fix all four selected groups pass with GCC `-O2 -fsanitize=undefined
+-fno-sanitize-recover=undefined`. WSL initially required sandbox escalation
+(`E_ACCESSDENIED`); the authorized run succeeded. Temporary probes were removed.
+
+Windows debug/O2 build succeeded with pre-existing warnings in FPU, audio,
+redirector and pragma/inline declarations. Output is x86-64 PE executable
+`build/pico_286_win.exe`, 976384 bytes, SHA256
+`1c5871102eb133091b9aafb7760428515e8650acbbf82f1769aa2124dd82239a`.
+No new antivirus scan was performed on this local build. No patch executable,
+configuration or disk image was modified. X86-27 (#DE return IP by CPU model)
+and the remaining audit items are not closed by this fix.
+
+## 2026-09-05 x86 source audit and component probes
+
+Audited integer opcode handlers and shared CPU helpers at `28c46e23` against
+Intel's 80386 Programmer's Reference Manual. Findings, source locations,
+documentation links, review scope and follow-up tests are recorded separately
+in [TODO_X86_SOURCE_AUDIT.md](TODO_X86_SOURCE_AUDIT.md).
+
+Ran `tests/audit_cpu_helpers.py` using installed WSL Python/GCC with
+`-std=c11 -O2 -fsanitize=undefined -fno-sanitize-recover=undefined`.
+Compilation succeeded. Two groups passed (conditions and ADC/SBB8); six
+probes reproduced five outstanding findings (IDIV16/32 host overflow, signed
+BT memory indexes at two widths, XCHG address aliasing and REP addr16 wrap).
+Exit status 1 is the expected failing regression baseline, not a build error.
+The audit document contains the exact repeatable command.
+
+Only temporary locally generated C/native probe files were built and then
+removed. No emulator binary, ROM, FAT image or patch configuration was changed;
+no new tools were downloaded. Windows/MIPS emulator builds and integrated ROM
+tests were not run in this documentation/review task.
+
+## 2026-08-01 VGA/VBE conformance pass
+
+Reviewed VGA Attribute Controller, Graphics Controller write modes, and VBE
+ModeInfoBlock behavior against FreeVGA/OSDev-compatible VGA references and the
+VESA VBE Core Functions standard.
+
+Code changes:
+
+- Kept Attribute Controller palette registers separate from DAC RAM and routed
+  16-color planar rendering through AC palette -> DAC index -> RGB565 shadow.
+- Rebuilt the first 64 DAC entries as an EGA-compatible palette for standard
+  16-color VGA/EGA modes.
+- Reset VGA register state for BIOS text modes `00h`/`01h`.
+- Corrected VGA write mode `2` to use documented per-plane color expansion.
+- Made VBE mode info match the implemented banked window model: window A only,
+  no window B, no linear framebuffer.
+
+Verification:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result:
+
+- Output: `homebrew/pico_286/build/pico_286_win.exe`
+- Patch copy: `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe`
+- Build completed with warnings only; no compiler errors.
+
+## 2026-08-01 80386 paging conformance pass
+
+Reviewed the paging model against Intel and AMD system-programming references:
+
+- Intel 80386 Programmer's Reference Manual, sections 6.4, 9.8.14, and 5.2.
+- Intel 64 and IA-32 Architectures SDM, Volume 3A paging/protection notes.
+- AMD64 Architecture Programmer's Manual Volume 2, system programming.
+
+Code changes:
+
+- Added named #PF error-code bits and a shared 80386 page-access helper.
+- Kept strict 80386 behavior: CPL 0..2 supervisor accesses ignore page R/W, and
+  modern CR0.WP / reserved-bit / instruction-fetch #PF bits are not generated.
+- Matched the debug page translator with the main translator's PDE/PTE
+  permission checks.
+- Fixed 32-bit hardware task-switch CR3 ordering: the incoming TSS image is
+  read through the old task page tables first; the new CR3 becomes active before
+  loading LDTR and visible segment descriptors for the incoming task.
+
+Verification:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result:
+
+- Output: `homebrew/pico_286/build/pico_286_win.exe`
+- Patch copy: `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe`
+- Build completed with warnings only; no compiler errors.
+
+## 2026-06-27 diagnostics directory routing
+
+Moved generated diagnostic files out of the Pico-286 run directory and into a
+single configurable diagnostics directory.  `[debug] diagnostics_dir` defaults
+to `diagnostics`; relative debug-control response paths and artifact paths are
+resolved under that directory.  Existing configs with
+`debug_control_artifact_dir=.` now use the diagnostics root instead of the
+application root.
+
+Covered outputs:
+
+- `diagnostics/pico_286.log`
+- `diagnostics/pico_286_fallback.log`
+- `diagnostics/pico_286_debug.out`
+- `diagnostics/memory_dump_NNN/`
+- `diagnostics/emergency_dump_NNN/`
+- `diagnostics/test386-ee-output.txt`
+- debug-control binary dump files from `mem`, `vmem`, `vram`, and `screen`
+
+Verification:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+python homebrew\pico_286\tools\pico286_debug_client.py --timeout 5 ping
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_wsl.ps1 -OptLevel O3 -Strip -Out .\.tmp\pico_286_diagnostics_dir_mips
+```
+
+The Windows debug build completed and copied `pico_286_win.exe` to the active
+patch directory.  A short live smoke test returned `ok 1`/`pong` and produced
+`diagnostics/pico_286.log`, `diagnostics/pico_286_debug.out`, and
+`diagnostics/pico_286_fallback.log` under the patch directory.
+
+The WSL/GCC MIPS release build also completed into `.tmp` to verify the device
+compat header path.  `.gitignore` now ignores the new patch-copy
+`diagnostics/` directory plus legacy root-level `memory_dump_*`,
+`emergency_dump_*`, and `pico_286_debug.out` runtime files.
+
+Result:
+
+- Output: `homebrew/pico_286/build/pico_286_win.exe`
+- Patch copy: `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe`
+- Size: 977,920 bytes
+- SHA256: `D14B8C9839C7F75740007CA3D1CCF13C4FF10B0D523CFA1A13A97B5BABBD2B27`
+- Build completed with warnings only; no compiler errors.
+- Defender scan: found no threats in both the build output and patch copy.
+- MIPS verification output: `.tmp/pico_286_diagnostics_dir_mips`
+- MIPS size: 710,204 bytes
+- MIPS SHA256: `990935B9EA207ADB49B5721EEE1C709277872B2E0C3F163F51484C53D338EDFC`
+- MIPS Defender scan: found no threats.
+
+## 2026-06-27 single-loop Windows debug build
+
+Built the current `single-loop` branch after merging recent emulator work into
+that branch.
+
+Build command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result:
+
+- Output: `homebrew/pico_286/build/pico_286_win.exe`
+- Patch copy: `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe`
+- Size: 974,336 bytes
+- SHA256: `84C278C3E726C17492D42A65F70CC15C6C40274865DB9BC0078EAA7CEEF9C5B4`
+- Build completed with warnings only; no compiler errors.
+- Defender scan: found no threats in both the build output and patch copy.
+
+## 2026-06-14 Protected-mode state in emergency dumps
+
+Extended Pico-286 emergency memory dumps so `registers.txt` includes special CPU
+state needed to debug DOS memory-manager and protected-mode failures:
+
+- control registers `CR0`, `CR2`, and `CR3`;
+- debug registers `DR0..DR7` and test registers `TR0..TR7`;
+- `GDTR`, `IDTR`, `LDTR`, and task-register selectors;
+- visible segment values and cached descriptor base/limit/access/flag state for
+  `ES`, `CS`, `SS`, `DS`, `FS`, `GS`, `LDTR`, and `TR`;
+- protected/v86 mode, native protected-mode cache state, CPL, and IOPL.
+
+Verification:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_wsl.ps1 -OptLevel O3 -Strip -Out .\.tmp\pico_286_dump_pm_state_mips
+```
+
+The Windows debug build completed and copied `pico_286_win.exe` to the active
+patch directory. The WSL/GCC MIPS release build completed into `.tmp`. A live
+debug-control `dump` smoke test against a temporary patch-copy run created
+`memory_dump_001/registers.txt` with the new `control_registers`,
+`debug_registers`, `descriptor_tables`, and `descriptor_cache_*` lines.
+
+## 2026-06-14 FreeDOS menu regression check
+
+Investigated a regression where the active Windows patch build no longer showed
+the FreeDOS memory-manager boot menu. The failing build had included an
+uncommitted experimental BIOS `INT 13h` vector trap that intercepted execution
+at `F000:E82E` before opcode fetch and manually popped an interrupt frame after
+calling `diskhandler()`. The log showed repeated `BIOS INT13 vector trap`
+entries and the guest reached the JemmEx/default boot path without the menu
+being visible.
+
+Removed that experimental trap from the working tree and rebuilt:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result:
+
+- `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe`
+  was rebuilt at `2026-06-14 13:48:20`.
+- Live debug-control framebuffer captures showed BIOS POST at 0.5s, the
+  FreeDOS memory-manager menu at 2.0s, and the same menu still counting down at
+  6.0s.
+- The new log no longer contains `BIOS INT13 vector trap`.
+
+## 2026-06-14 Live debug-control mailbox
+
+Added a file-mailbox debug-control interface for live Pico-286 diagnostics.
+Debug builds poll `pico_286_debug.cmd` from the config directory, remove it
+after reading, and write `pico_286_debug.out` with `ok 1` or `ok 0`.
+
+Supported commands:
+
+- `ping`
+- `regs`
+- `mem <address|seg:off> <length> [file]`
+- `vram [offset] [length] [file]`
+- `screen [file]`
+- `key`, `keydown`, `keyup`
+- `dump`, `stopdump`, `help`
+
+The helper client is `homebrew/pico_286/tools/pico286_debug_client.py`.
+
+Verification:
+
+- Windows debug build succeeded and was copied to the active patch directory.
+- Live smoke test against `pico_286_win.exe` returned `ok 1` for `ping`,
+  returned live CPU registers for `regs`, and read BIOS bytes from
+  `mem F000:FFF0 16`.
+- WSL/GCC MIPS release build succeeded to `.tmp/pico_286_debug_control_mips`.
+
+## 2026-06-14 Copy Volkov Commander to hdd2_1gb
+
+Copied the `VC` directory from the active patch `hdd.hdd` image to
+`hdd2_1gb.hdd` using WSL `mtools`, without loop-mounting either image.
+
+Source image:
+
+- `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/images/hdd.hdd`
+- FAT partition offset: `32256`
+- Source path: `::/VC`
+
+Target image:
+
+- `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/images/hdd2_1gb.hdd`
+- FAT partition offset: `16384` (MBR start sector `32`)
+- Target path: `::/VC`
+
+Commands used:
+
+```powershell
+wsl mcopy -s -m -i /mnt/c/Work/r36sx_disasm/patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/images/hdd.hdd@@32256 ::/VC /mnt/c/Work/r36sx_disasm/.tmp/vc_from_hdd_to_hdd2_1gb_preserve/
+wsl mcopy -s -m -o -i /mnt/c/Work/r36sx_disasm/patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/images/hdd2_1gb.hdd@@16384 /mnt/c/Work/r36sx_disasm/.tmp/vc_from_hdd_to_hdd2_1gb_preserve/VC ::/
+```
+
+Verification:
+
+- `mdir ::/VC` on `hdd2_1gb.hdd@@16384` shows 25 files.
+- Total copied file size: `434779` bytes.
+- File timestamps were preserved with `mcopy -m`; the directory timestamp is
+  the copy time.
+
+Follow-up serial update:
+
+- Command:
+  `wsl mlabel -N 20260614 -i /mnt/c/Work/r36sx_disasm/patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/images/hdd2_1gb.hdd@@16384 ::FREEDOS2025`
+- Verified with `mdir`: label remains `FREEDOS2025`, volume serial is now
+  `2026-0614`, distinct from the source `hdd.hdd` serial `2026-0529`.
+
+## 2026-06-14 HMA dump and ATA reset diagnostics
+
+Investigated the remaining FreeDOS/JemmEx `COMMAND.COM` failure from the latest
+patch screenshot and memory dump. The on-screen failure happens after JemmEx
+loads and DOS allocates disk buffers in HMA; the captured registers show
+execution at `FFFF:1CB7` (`0x101CA7`), but the previous dump only wrote
+conventional `ram.bin`, so the active HMA/XMS code bytes were not available.
+
+Memory dumps now include `xms.bin` and `hma.bin`, and `registers.txt` records
+the A20 state plus configured XMS/HMA byte counts. Ctrl+R also resets the new
+PATA task-file state after disk config reload, so direct ATA port users cannot
+inherit a stale DRQ/command phase from the previous guest session.
+
+Build command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result: Windows debug build completed and copied `pico_286_win.exe` to the
+active patch directory. Existing warnings remain in FPU, audio, VGA, and
+redirector sources.
+
+Artifact verification:
+
+- SHA256:
+  `A6478AA732EA4A837BE53D13CC1FD213DC7F0E499448D550B65D88FACFA383AB`
+
+## 2026-06-14 PATA task-file port emulation
+
+Built the Windows debug emulator with `build_pico_286_windows.ps1 -DebugLog`
+after adding host-side primary and secondary ATA task-file I/O ports for
+Pico-286 hard-disk images. The build completed and copied `pico_286_win.exe`
+to the active patch directory.
+
+## 2026-06-14 Complete Ctrl+R machine reset state
+
+Tightened the Pico-286 soft reset path so Ctrl+R no longer inherits stale CPU
+or host-side state from the previous guest run.
+
+Reset now clears the interpreter's general registers, visible segment
+registers, segment base/cache arrays, LDTR/TR descriptor caches, FLAGS,
+prefix/ModRM scratch state, pending exception/debug state, and x87 state via
+`OpFinit()`.  The existing emulator BIOS bootstrap contract remains
+`FFFF:0000`; moving 286/386 models to their architectural high reset vectors is
+left as a separate BIOS mapping change.
+
+Soft reset also resets HOSTRPC stream/session state and closes the network
+redirector's host files and find handles, so a new DOS boot cannot see stale
+host resources after guest memory was cleared.
+
+Rebuild command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result: Windows debug build completed and copied `pico_286_win.exe` to the
+active patch directory. Existing warnings remain in FPU, audio, and redirector
+sources.
+
+Artifact verification:
+
+- SHA256:
+  `9A973458B0C4941F9093EFF1FD2BE76C54A0026FE14F852132512A1A436FCAB3`
+- Microsoft Defender scan via `tools/scan-download.ps1`: no threats found.
+
+## 2026-06-14 Disk-read failure and reset A20 state
+
+Investigated the recurring "disks stop reading / COMMAND.COM not found"
+symptom in the active patch log:
+
+- `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286.log`
+
+The current host disk layer did not report `fread`, `fwrite`, `fseek`, invalid
+CHS/LBA, or out-of-range failures. The attached hard disks were mounted with
+auto geometry matching their image layout in this test:
+
+- `hdd0=images/hdd2_1gb.hdd`: `1024,64,32`
+- `hdd1=images/hdd.hdd`: `65,16,63`
+
+The failure instead followed a soft reset after a memory manager had enabled
+A20. The second boot reached the same protected-mode setup code but then
+faulted on `0F 00 D0` (`LLDT AX`) and spiraled into repeated INT 6/triple-fault
+diagnostics. Reset now clears the emulated 8042 output-port A20 gate and the
+CPU interpreter protected-mode cache bit so Ctrl+R starts DOS from the same
+power-on A20 state. The A20 behavior was cross-checked against the XMS
+specification note that HMA access depends on enabling A20, and against the
+IBM PC/AT-compatible convention that BIOS leaves A20 disabled before handing
+control to DOS.
+
+Build command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result: build succeeded and copied the Windows debug executable to
+`patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe`.
+Existing warnings remain in FPU, audio, and network redirector sources.
+
+Artifact verification:
+
+- SHA256:
+  `1ADF2BDCD82216386D5BA732F60FFF935268AD9A44181F4F40FEEFAC918C3376`
+- Microsoft Defender scan via `tools/scan-download.ps1`: no threats found.
+
+## 2026-06-14 JemmEx HMA/INT13 Diagnostics
+
+Investigated the remaining full FreeDOS boot failure shown in:
+
+- `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/screenshots/pico_286_win_20260614_103241_1e56ef20_000.bmp`
+- `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/screenshots/pico_286_win_20260614_103251_1e56ef20_001.bmp`
+
+The failing screen appears after `JemmEx loaded` and after FreeDOS reports
+`Diskbuffers = ... in HMA`, then DOS cannot load
+`C:\FreeDOS\BIN\COMMAND.COM`.  That makes the first suspect the interaction
+between XMS/HMA/A20 state and disk reads into DOS-managed buffers rather than
+the image file itself disappearing.
+
+Reference checked: Microsoft/Lotus/Intel/AST, *eXtended Memory Specification
+(XMS), version 2.00*, July 19, 1988.  The spec defines HMA as the first
+64 KB of extended memory, officially `FFFF:0010h..FFFF:FFFFh`, and notes that
+disk I/O directly into HMA is not recommended.  The new diagnostics therefore
+log both XMS/HMA ownership and INT 13h transfer destinations.
+
+Changes:
+
+- Added `R36SX_DEBUG_XMS_TRACE` and `R36SX_DEBUG_DISK_TRACE`, enabled by
+  `DEBUG=1`.
+- Added XMS trace lines for version, HMA request/release, A20 enable/disable
+  and query, EMB allocation/free, and EMB move requests.
+- Fixed XMS Query A20 to return `BL=00h` on a successful state query, matching
+  the XMS success/error convention instead of leaving stale `BL` state.
+- Added INT 13h CHS/LBA trace lines with drive, sector location, guest transfer
+  buffer, destination memory class (`ram`, `hma`, `xms`, `a20-wrap`, etc.),
+  path (`bulk` vs `mapped`), A20 state, and image offset.
+- Moved the shared `XMS_PSRAM_OFFSET` definition to `emulator.h` and made the
+  device/swap HMA memory backends treat HMA as offset 0 inside XMS, matching the
+  host/Windows memory backend.
+- Reset now clears the configured XMS backing memory on the host/butter path,
+  instead of clearing only the first HMA-sized slice.
+
+Build commands:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_wsl.ps1 -OptLevel O3 -Strip -Out .\.tmp\pico_286_mips_hma_debug_test
+```
+
+Result: Windows debug build completed and copied `pico_286_win.exe` to the
+active patch directory.  WSL/GCC MIPS release test build completed into `.tmp`.
+Both builds still emit the existing warning set in unrelated FPU/audio/
+redirector/helper code.
+
+## 2026-06-14 Configurable PS/2 Mouse Interface
+
+Added a `mouse_type` config setting with `serial` and `ps2` values.  The default
+remains `serial`, preserving the existing COM1 Microsoft serial mouse path.
+When `mouse_type=ps2`, host mouse events are routed through an emulated 8042
+auxiliary PS/2 mouse channel on ports `60h/64h`.
+
+Implemented the 8042 pieces needed by DOS PS/2 mouse drivers:
+
+- controller configuration byte read/write commands `20h/60h`;
+- auxiliary-port enable/disable/test commands `A8h/A7h/A9h`;
+- controller self-test and first-port test commands `AAh/ABh`;
+- controller output-port read/write `D0h/D1h` retained for A20;
+- `D4h` "next byte to second PS/2 port" command;
+- status bit 0 for output full and bit 5 for second-port mouse data;
+- generic PS/2 mouse ACK/reset/identify/status/defaults/enable/disable,
+  set-sample-rate, set-resolution, stream/remote/read-data commands;
+- 3-byte generic PS/2 mouse packets delivered through IRQ12 when enabled by the
+  controller config byte.
+
+References checked:
+
+- OSDev `I8042 PS/2 Controller`, especially ports `60h/64h`, status bits,
+  controller commands, configuration byte, output port, and second-port `D4h`.
+- OSDev `PS/2 Mouse`, especially generic packet bits and mouse command set.
+- Wikipedia `PS/2 port` for IBM PS/2 origin and electrical/protocol overview.
+
+Note: a directly usable public IBM/Intel command table was not found during this
+pass, so the implementation follows the OSDev PC-compatible 8042/PS/2 summaries.
+
+Builds:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_wsl.ps1 -OptLevel O3 -Strip -Out .\homebrew\pico_286\pico_286
+```
+
+The first Windows build attempt caught a local typo in the PS/2 reset path
+(`r36sx_ps2_mouse_buttons` vs `ps2_mouse_buttons`).  After fixing it, both
+Windows and MIPS/GCC release builds succeeded with the existing upstream warning
+sets.
+
+Artifacts:
+
+- `homebrew/pico_286/build/pico_286_win.exe`
+- `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe`
+- `homebrew/pico_286/pico_286`
+
+Hashes:
+
+```text
+E05AE5C9DF27C184D7548F6558B1188E2B9CB7ECECC0470122CC70345D6B822B  pico_286_win.exe
+1BF7BAEF90919D4A3DEAF9AD4184999C8DEB8A0A468A359C8C92FE865FEEF26F  pico_286
+```
+
+Microsoft Defender scans found no threats in the Windows build executable, the
+patch-copy Windows executable, or the MIPS executable.
+
+## 2026-06-14 Intel 386 Double-Fault Classification
+
+Changed protected-mode exception delivery to follow Intel 80386 PRM
+Section 9.8.8, Tables 9-3 and 9-4.  Nested exception delivery now classifies
+the active and nested exceptions as benign, contributory, or page fault before
+deciding whether to deliver the nested exception serially or convert it to
+`#DF`.  Exceptions while invoking the double-fault handler still latch a
+triple fault.
+
+Changed files:
+
+- `homebrew/pico_286/r36sx_port/r36sx_cpu_80286_interrupts.inl`
+
+Verification:
+
+```powershell
+git diff --check -- homebrew/pico_286/r36sx_port/r36sx_cpu_80286_interrupts.inl
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result: Windows debug build completed and copied `pico_286_win.exe` to the
+active patch directory.  The build still emits existing warnings in unrelated
+FPU/audio/redirector code.
+
+## 2026-06-14 Explicit BIOS Write Protection
+
+Split BIOS read presence from write protection.  `r36sx_bios_rom_contains()`
+continues to describe externally supplied readable ROM bytes such as the FDPT
+and test BIOS images, while the new `r36sx_bios_rom_write_protected()` models
+the system BIOS ROM window as write-protected for all BIOS modes.  All memory
+write backends now consult the write-protection helper before writing RAM/UMB
+storage, so guest x86 writes to `F0000h-FFFFFh` are explicitly ignored instead
+of relying on gaps in the memory dispatch.
+
+Changed files:
+
+- `homebrew/pico_286/r36sx_port/r36sx_bios_rom.c`
+- `homebrew/pico_286/r36sx_port/r36sx_bios_rom.h`
+- `homebrew/pico_286/pico-286/src/emulator/memory.c`
+
+Verification:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result: Windows debug build completed and copied `pico_286_win.exe` to the
+active patch directory.  The build still emits existing warnings in unrelated
+FPU/audio/redirector code.
+
+## 2026-06-13 FDPT F000 JemmEx retest
+
+Rebuilt the Windows debug executable with the fixed-disk parameter table
+relocated from the UMB range to the system BIOS range (`F000:0000`) and copied
+the result to the active patch directory:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Then ran the patch copy `pico_286_win.exe`, waited 45 seconds, requested a
+Windows UI memory dump, and captured a screenshot:
+
+- `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/memory_dump_001/`
+- `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/screenshots/pico_286_win_20260613_220433_d543b28f_000.bmp`
+
+Result: FreeDOS with JemmEx still stops at `Bad or missing Command Interpreter:
+C:\FreeDOS\BIN\COMMAND.COM ...`. The JemmEx warning changed from the previous
+split `c000-dfff` plus `e100-efff` shape to one continuous `c000-efff` range,
+confirming that the old FDPT placement at `E0000h` did create a visible ROM/RAM
+overlap in UMB space, but that overlap is not the only cause of the remaining
+`COMMAND.COM` failure.
+
+## 2026-06-13 Windows RTC host-time default
+
+Changed the Windows build's RTC default so `rtc_start_time` in `pico_286.conf`
+no longer freezes guest time unless `rtc_use_system_time=0` is explicitly set.
+`rtc_use_system_time` defaults to `1` for `_WIN32` builds and `0` for
+MIPS/device builds, preserving the fixed config-driven clock on handhelds.
+
+Rebuild command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
+```
+
+Result:
+
+- Output: `homebrew/pico_286/build/pico_286_win.exe`
+- Patch copy: `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe`
+- SHA256:
+  `A74432447D432F82C63D600DCA1869EBE446493D4CAA56305A3EC634A7C1F81F`
+- Verification: F12 screenshot after launch was saved as
+  `pico_286_win_20260613_214433_f8cf083c_000.bmp`, confirming that the Windows
+  build used the host system date instead of the configured
+  `rtc_start_time=2026-06-03 00:00:00`.
+
+## 2026-06-13 Windows full FreeDOS protected-mode boot crash
+
+Investigated a Windows-only hard close while booting a full FreeDOS install from
+the patch copy.  The first reproduced failure exited with `0xC00000FD`
+(`STATUS_STACK_OVERFLOW`).  A Windows crash handler/minidump path now writes
+`pico_286_crash.txt` and `pico_286_crash.dmp` next to the patch executable when
+the host process faults.
+
+The minidump and `pico_286.log` showed recursive protected-mode exception
+delivery:
+
+```text
+INT 21h from CPL3/DPMI code -> IDT read -> #PF err=00000005 -> #DF -> triple fault
+```
+
+Checked the current Intel 64 and IA-32 SDM page, whose system programming guide
+covers memory management, protection, task management, and interrupt/exception
+handling:
+
+```text
+https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html
+```
+
+The fix separates normal guest linear accesses from CPU-internal system table
+accesses.  Guest loads/stores still derive the page U/S check from current CPL,
+while descriptor-table, IDT gate, TSS, task-switch, and I/O-permission-bitmap
+accesses use supervisor/system paging semantics.  A guarded double/triple-fault
+path was also added so a real unrecoverable exception delivery failure produces
+an emergency dump instead of recursing until the Windows stack overflows.
+
+Rebuild command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog -Out .\homebrew\pico_286\build\pico_286_win.exe
+```
+
+Result:
+
+- Output: `homebrew/pico_286/build/pico_286_win.exe`
+- Patch copy: `patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/pico_286_win.exe`
+- Build succeeded with the existing `network-redirector.c.inl` unused-variable
+  warnings.
+- Smoke run of the patch Windows executable stayed alive for 45 seconds and was
+  killed by the test timeout: `timeout_killed exit=-1`.
+- No new `pico_286_crash.txt` update and no new `emergency_dump_*` directory
+  were produced.
+- Fresh log lines show the previous failing `INT 21h` now reads a valid
+  protected-mode gate and is handled:
+  `IDT[21] ... sel=0008 ... valid=1`, followed by
+  `software INT 21 handled=1`.
+
 ## 2026-06-05 C0000-EFFFF upper memory
 
 Freed the PC address range `C0000h..EFFFFh` for DOS upper memory blocks.  VGA

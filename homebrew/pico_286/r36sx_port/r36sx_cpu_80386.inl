@@ -210,7 +210,9 @@ static inline void op_div32(uint64_t valdiv, uint32_t divisor, uint32_t fault_ip
 
 static inline void op_idiv32(int64_t dividend, uint32_t divisor, uint32_t fault_ip) {
     int32_t divisor_signed = (int32_t)divisor;
-    if (divisor_signed == 0) {
+    if (divisor_signed == 0 ||
+        (dividend == INT64_MIN && divisor_signed == -1)) {
+        /* Guest quotient overflow must not overflow the host's int64 divide. */
         r36sx_cpu_divide_error(fault_ip);
         return;
     }
@@ -285,7 +287,8 @@ static __not_in_flash() void op_grp3_32(uint8_t rmval, uint32_t fault_ip) {
             break;
 
         case 7: { /* IDIV */
-            int64_t dividend = ((int64_t)(int32_t)CPU_EDX << 32) | CPU_EAX;
+            /* Assemble the two's-complement bits without shifting a negative. */
+            int64_t dividend = (int64_t)(((uint64_t)CPU_EDX << 32) | CPU_EAX);
             op_idiv32(dividend, value, fault_ip);
             break;
         }
@@ -323,6 +326,25 @@ static inline void r36sx_cpu_portout32(uint16_t port, uint32_t value)
     portout16((uint16_t)(port + 2u), (uint16_t)(value >> 16));
 }
 
+static inline void r36sx_cpu_near_jump(uint32_t target,
+                                       uint8_t operand32,
+                                       uint32_t fault_ip)
+{
+    /* Intel 80386 JMP/taken Jcc: truncate by operand size before CS.limit.
+     * A limit violation faults on the branch, not on the target's fetch.
+     * Do not translate/prefetch the target: a target-page #PF belongs to
+     * the following instruction and must retain the committed target EIP. */
+    if (!operand32) {
+        target = (uint16_t)target;
+    }
+    if (r36sx_cpu_native_protected_enabled() &&
+        target > r36sx_seg_cache[regcs].limit) {
+        r36sx_cpu_raise_exception(R36SX_EXCEPTION_GP, 0, 1, fault_ip);
+        return;
+    }
+    r36sx_cpu_set_ip(target);
+}
+
 static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
                                                              uint32_t fault_ip,
                                                              uint32_t execloops,
@@ -350,7 +372,8 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
             if (reptype) {
                 r36sx_rep_set_count(r36sx_rep_get_count() - 1);
             }
-            if (reptype) {
+            /* Retire the final REP element before delivering a TF trap. */
+            if (reptype && r36sx_rep_get_count() != 0) {
                 r36sx_cpu_set_ip(fault_ip);
             }
             return true;
@@ -374,7 +397,7 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
             if (reptype) {
                 r36sx_rep_set_count(r36sx_rep_get_count() - 1);
             }
-            if (reptype) {
+            if (reptype && r36sx_rep_get_count() != 0) {
                 r36sx_cpu_set_ip(fault_ip);
             }
             return true;
@@ -505,9 +528,19 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
         /* XCHG r/m32, r32 */
         case 0x87: {
             modregrm();
+            if (r36sx_cpu_exception_is_pending()) {
+                return true;
+            }
             uint32_t tmp = getreg32(reg);
-            putreg32(reg, readrm32(rm));
+            uint32_t value = readrm32(rm);
+            if (r36sx_cpu_exception_is_pending()) {
+                return true;
+            }
+            /* The source register may be an EA base/index: update it last. */
             writerm32(rm, tmp);
+            if (!r36sx_cpu_exception_is_pending()) {
+                putreg32(reg, value);
+            }
             return true;
         }
 
@@ -526,6 +559,12 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
         /* LEA r32, m */
         case 0x8D:
             modregrm();
+            /* LEA computes a memory-form offset without reading memory.
+             * A register-form source is #UD, not a zero/unchanged address. */
+            if (mode == R36SX_MODRM_MOD_REGISTER) {
+                r36sx_cpu_invalid_opcode(fault_ip);
+                return true;
+            }
             getea(rm);
             putreg32(reg, ea - useseg_base);
             return true;
@@ -533,7 +572,13 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
         /* POP r/m32 */
         case 0x8F:
             modregrm();
-            writerm32(rm, pop32());
+            /* Intel 80386 defines only 8F /0; reject other group selectors
+             * before reading the stack or changing any destination state. */
+            if (reg != 0) {
+                r36sx_cpu_invalid_opcode(fault_ip);
+                return true;
+            }
+            r36sx_cpu_pop_rm386(rm, 1);
             return true;
 
         /* CALL ptr16:32 */
@@ -542,7 +587,7 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
             StepIP(4);
             uint16_t target_cs = getmem16(CPU_CS, CPU_IP);
             StepIP(2);
-            if (r36sx_cpu_protected_enabled()) {
+            if (r36sx_cpu_native_protected_enabled()) {
                 r36sx_cpu_protected_far_call(target_cs, target_ip, 1,
                                              fault_ip);
                 return true;
@@ -604,7 +649,6 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
                     : r36sx_rep_batch_count(r36sx_rep_get_count(),
                                             *loopcount, execloops);
                 r36sx_rep_movsd(batch);
-                r36sx_rep_set_count(r36sx_rep_get_count() - batch);
                 *loopcount += batch - 1u;
                 if (r36sx_rep_get_count() != 0) {
                     r36sx_cpu_set_ip(fault_ip);
@@ -633,7 +677,8 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
             if ((reptype == 2) && zf) {
                 return true;
             }
-            if (reptype) {
+            /* The final iteration traps at the next instruction, not REP. */
+            if (reptype && r36sx_rep_get_count() != 0) {
                 r36sx_cpu_set_ip(fault_ip);
             }
             return true;
@@ -656,7 +701,6 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
                     : r36sx_rep_batch_count(r36sx_rep_get_count(),
                                             *loopcount, execloops);
                 r36sx_rep_stosd(batch);
-                r36sx_rep_set_count(r36sx_rep_get_count() - batch);
                 *loopcount += batch - 1u;
                 if (r36sx_rep_get_count() != 0) {
                     r36sx_cpu_set_ip(fault_ip);
@@ -677,7 +721,7 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
             if (reptype) {
                 r36sx_rep_set_count(r36sx_rep_get_count() - 1);
             }
-            if (reptype) {
+            if (reptype && r36sx_rep_get_count() != 0) {
                 r36sx_cpu_set_ip(fault_ip);
             }
             return true;
@@ -700,7 +744,7 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
             if ((reptype == 2) && zf) {
                 return true;
             }
-            if (reptype) {
+            if (reptype && r36sx_rep_get_count() != 0) {
                 r36sx_cpu_set_ip(fault_ip);
             }
             return true;
@@ -854,7 +898,7 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
         case 0xE9: {
             int32_t rel = (int32_t)getmem32(CPU_CS, CPU_IP);
             StepIP(4);
-            r36sx_cpu_add_ip(rel);
+            r36sx_cpu_near_jump(CPU_IP + (uint32_t)rel, 1, fault_ip);
             return true;
         }
 
@@ -864,7 +908,7 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
             StepIP(4);
             uint16_t target_cs = getmem16(CPU_CS, CPU_IP);
             StepIP(2);
-            if (r36sx_cpu_protected_enabled()) {
+            if (r36sx_cpu_native_protected_enabled()) {
                 r36sx_cpu_protected_far_jump(target_cs, target_ip, fault_ip);
                 return true;
             }
@@ -898,6 +942,13 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
         /* INC/DEC/CALL/JMP/PUSH r/m32 */
         case 0xFF:
             modregrm();
+            /* Far CALL/JMP take a selector:offset pair from memory only.
+             * Reject mod=register before any operand read or stack update. */
+            if ((reg == 3u || reg == 5u) &&
+                mode == R36SX_MODRM_MOD_REGISTER) {
+                r36sx_cpu_invalid_opcode(fault_ip);
+                return true;
+            }
             switch (reg) {
                 case 0: { /* INC Ev */
                     uint8_t saved_cf = cf;
@@ -930,7 +981,7 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
                     }
                     uint32_t target_ip = readdw86(ea);
                     uint16_t target_cs = readw86(ea + 4);
-                    if (r36sx_cpu_protected_enabled()) {
+                    if (r36sx_cpu_native_protected_enabled()) {
                         r36sx_cpu_protected_far_call(target_cs, target_ip, 1,
                                                      fault_ip);
                         return true;
@@ -947,7 +998,7 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
                     return true;
                 }
                 case 4: /* JMP Ev */
-                    r36sx_cpu_set_ip(readrm32(rm));
+                    r36sx_cpu_near_jump(readrm32(rm), 1, fault_ip);
                     return true;
                 case 5: { /* JMP Mp */
                     getea(rm);
@@ -956,7 +1007,7 @@ static __not_in_flash() bool r36sx_cpu_exec_operand32_opcode(uint8_t opcode,
                     }
                     uint32_t target_ip = readdw86(ea);
                     uint16_t target_cs = readw86(ea + 4);
-                    if (r36sx_cpu_protected_enabled()) {
+                    if (r36sx_cpu_native_protected_enabled()) {
                         r36sx_cpu_protected_far_jump(target_cs, target_ip,
                                                      fault_ip);
                         return true;
@@ -1181,18 +1232,20 @@ static __not_in_flash() void r36sx_cpu_exec_0f(uint32_t fault_ip)
     }
 
     if (op2 >= 0x80 && op2 <= 0x8F) {
+        /* Jcc rel16/rel32: fetch the displacement even when not taken,
+         * but only a taken branch truncates/checks its destination. */
         uint8_t take = r36sx_cpu_condition(op2);
         if (operandSizeOverride) {
             int32_t rel = (int32_t)getmem32(CPU_CS, CPU_IP);
             StepIP(4);
             if (take) {
-                r36sx_cpu_add_ip(rel);
+                r36sx_cpu_near_jump(CPU_IP + (uint32_t)rel, 1, fault_ip);
             }
         } else {
             int16_t rel = (int16_t)getmem16(CPU_CS, CPU_IP);
             StepIP(2);
             if (take) {
-                r36sx_cpu_add_ip(rel);
+                r36sx_cpu_near_jump(CPU_IP + (uint32_t)(int32_t)rel, 0, fault_ip);
             }
         }
         return;

@@ -7,10 +7,10 @@ through Linux evdev devices.
 
 ## Build
 
-From Windows PowerShell:
+From Windows PowerShell at the repository root:
 
 ```powershell
-wsl bash -lc "cd /mnt/c/Work/r36sx_disasm && ./homebrew/shell/build_shell_wsl.sh --strip --install"
+wsl --cd (Get-Location).Path --exec bash homebrew/shell/build_shell_wsl.sh --strip --install
 ```
 
 The `--install` option writes:

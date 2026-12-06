@@ -9,8 +9,26 @@
 
 #if PICO_ON_DEVICE
 #define PICO286_PSRAM_ATTR __attribute__((aligned (4), section(".psram")))
+#elif defined(_MSC_VER)
+#define PICO286_PSRAM_ATTR __declspec(align(4))
 #else
 #define PICO286_PSRAM_ATTR __attribute__((aligned (4)))
+#endif
+
+/* Packed guest records must keep their byte offsets on both MSVC and GCC.
+ * Limit MSVC's packing pragma to each record, never the whole translation unit.
+ * The aligned variant matches the existing GNU x64 maximum alignment (16).
+ */
+#if defined(_MSC_VER)
+#define PICO286_PACKED_BEGIN __pragma(pack(push, 1))
+#define PICO286_PACKED_END __pragma(pack(pop))
+#define PICO286_PACKED
+#define PICO286_PACKED_ALIGNED __declspec(align(16))
+#else
+#define PICO286_PACKED_BEGIN
+#define PICO286_PACKED_END
+#define PICO286_PACKED __attribute__((packed))
+#define PICO286_PACKED_ALIGNED __attribute__((packed, aligned))
 #endif
 
 #define SVGA_NATIVE_WIDTH 640
@@ -94,12 +112,14 @@ static inline void r36sx_pico286_video_mark_dirty(void) {}
 
 #define HMA_START (0x100000)
 #define HMA_END (0x110000-16)
+#define HMA_SIZE (HMA_END - HMA_START)
 
 #define BIOS_START (0xFE000)
 
 #define EMS_MEMORY_SIZE (2048 << 10) // 2 MB
 #define XMS_MEMORY_KB 15360u // Physical RAM above 1 MB in a 16 MB PC map.
 #define XMS_MEMORY_SIZE (XMS_MEMORY_KB << 10)
+#define XMS_PSRAM_OFFSET (4096u * 1024u)
 #define EXTENDED_MEMORY_START HMA_START
 #define EXTENDED_MEMORY_END (EXTENDED_MEMORY_START + XMS_MEMORY_SIZE)
 
@@ -119,7 +139,7 @@ extern uint8_t RAM[RAM_SIZE];
 extern uint32_t VIDEORAM[VIDEORAM_SIZE];
 extern uint8_t SVGA_VRAM[SVGA_VRAM_SIZE];
 extern uint8_t UMB[UMB_END - UMB_START];
-extern uint8_t HMA[HMA_END - HMA_START];
+/* HMA is the first HMA_SIZE bytes of XMS/extended memory. */
 extern uint8_t XMS[XMS_MEMORY_SIZE];
 uint32_t xms_configured_memory_bytes(void);
 // for non-butter-psram modes
@@ -264,6 +284,7 @@ void vga_set_dac_color(uint8_t index, uint8_t red6, uint8_t green6, uint8_t blue
 void vga_get_dac_color(uint8_t index, uint8_t *red6, uint8_t *green6, uint8_t *blue6);
 void vga_set_dac_color8(uint8_t index, uint8_t red8, uint8_t green8, uint8_t blue8);
 void vga_get_dac_color8(uint8_t index, uint8_t *red8, uint8_t *green8, uint8_t *blue8);
+uint8_t vga_attribute_dac_index(uint8_t color_index);
 uint8_t vga_mode13_unchained_planar_active(void);
 
 /*
@@ -356,6 +377,7 @@ void vga_set_standard_mode(uint8_t mode);
 #endif
 
 int OpFwait(void);
+void OpFinit(void);
 void OpFpu(uint8_t opcode);
 
 // Memory
@@ -514,6 +536,8 @@ extern uint8_t r36sx_cpu_waiting_for_interrupt(void);
 
 extern void reset86();
 void r36sx_keyboard_reset(void);
+void r36sx_host_rpc_reset(void);
+void r36sx_redirector_reset(void);
 
 // i8253
     extern struct i8253_s {
@@ -535,6 +559,7 @@ extern int speakerenabled;
 
 // Mouse
 extern void sermouseevent(uint8_t buttons, int8_t xrel, int8_t yrel);
+extern void r36sx_mouse_event(uint8_t buttons, int xrel, int yrel);
 
 extern uint8_t mouse_portin(uint16_t portnum);
 

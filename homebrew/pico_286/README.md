@@ -55,7 +55,7 @@ integration pieces:
   a native MIPS executable named `pico_286`.
 - `build_pico_286_windows.ps1` builds a native Windows debug executable named
   `pico_286_win.exe` with the same R36SX CPU/VGA/disk/config sources.  It uses
-  the local Zig toolchain and writes build products under
+  MSVC by default, or selectable Zig / Cygwin MinGW-w64 GCC, and writes products under
   `homebrew/pico_286/build/`.
 - The upstream `.psram` memory arrays are kept as `.psram` only for
   `PICO_ON_DEVICE` builds.  In the Linux/MIPS host build they use normal
@@ -71,6 +71,11 @@ physical keyboard input, disk images, config loading, RTC, profiling, and debug
 logs are active; the R36SX `driver.so` video/audio paths, joypad Fn overlays,
 and device-only audio output are not used in this build.
 
+Windows builds default `rtc_use_system_time` to `1`, so the emulated RTC starts
+from the host system clock even when an old `rtc_start_time` is still present in
+`pico_286.conf`.  MIPS/device builds default it to `0`, preserving the fixed
+config-driven start time used on handhelds without a reliable host RTC.
+
 Current workflow rule: build Pico-286 for Windows by default while CPU, BIOS,
 VGA, disk, and DOS compatibility debugging is active.  Rebuild the MIPS/device
 binary only when a change is ready to be tested on the handheld or when the
@@ -81,6 +86,49 @@ Build it from the repository root:
 ```powershell
 powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -DebugLog
 ```
+
+Choose the compiler with `-Compiler MSVC`, `-Compiler Zig`, or `-Compiler MinGW`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -Compiler MinGW -DebugLog
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\build_pico_286_windows.ps1 -Compiler Zig -DebugLog
+```
+
+- MSVC requires Visual Studio / Build Tools with Desktop development with C++
+  and a Windows SDK. The script discovers it with `vswhere`, selects x64, and
+  produces PDB symbols with a static CRT (`/MT /Zi`; debug builds use `/O2`).
+  `O0`/`Og` map to `/Od`, `O1`/`Os` to `/O1`, and `O2`/`O3` to `/O2`.
+- MinGW uses **Cygwin's `x86_64-w64-mingw32-gcc/g++`**, not Cygwin's plain
+  `gcc`. Install `mingw64-x86_64-gcc-core`, `mingw64-x86_64-gcc-g++`,
+  `mingw64-x86_64-binutils`, and `mingw64-x86_64-winpthreads` using Cygwin setup.
+  Discovery checks `tools/cygwin64` and `C:/cygwin64`; pass
+  `-CygwinRoot D:/cygwin64` for another installation. GCC targets the Windows CRT;
+  `-static` links GCC support libraries so the EXE needs neither `cygwin1.dll`
+  nor additional MinGW runtime DLLs. Debug information is embedded as DWARF.
+- Zig uses the existing local `tools/zig-x86_64-windows-0.16.0` installation.
+- Each compiler has its own `build/obj-windows-*` directory. The output name
+  remains `pico_286_win.exe`; `-Out` selects a different name for comparisons.
+  `-NoPatchCopy` skips deployment; the patch configuration is never overwritten.
+- MSVC uses the switch CPU dispatcher because it has no GNU computed goto.
+  Zig and MinGW keep computed goto enabled unless `-DisableComputedGoto` is set.
+
+A bounded compiler smoke test boots the existing `test386.bin`, waits for
+POST `80:FF`, checks the debug mailbox and a nonblank RGB565 framebuffer, and
+restores the build config:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew\pico_286\tests\smoke_windows_build.ps1 -Exe homebrew\pico_286\build\pico_286_win.exe -Tag mingw
+```
+
+It does not attach disk images or modify the patch config. Diagnostics are kept
+under the patch `diagnostics/compiler-<Tag>` directory. This is not a complete
+instruction-conformance test.
+
+Toolchain references: [Cygwin native Windows cross-compilers](https://cygwin.com/faq.html#faq.programming.win32-no-cygwin),
+[Cygwin installation](https://cygwin.com/install.html),
+[MSVC C11 mode](https://learn.microsoft.com/en-us/cpp/build/reference/std-specify-language-standard-version),
+[MSVC structure packing](https://learn.microsoft.com/en-us/cpp/preprocessor/pack),
+[GCC response files](https://gcc.gnu.org/onlinedocs/gcc/Overall-Options.html).
 
 The script writes:
 
@@ -95,11 +143,30 @@ cd patches\disk_image_patch_pico_286\MIPS_NATIVE\pico_286
 .\pico_286_win.exe
 ```
 
-Debug logs are written to `pico_286.log` beside the Windows executable and stop
-growing at the `[debug] log_max_bytes` cap, matching the bounded device-log
-behavior.  By default logs are appended across runs; set
-`log_truncate_on_start=1` in `[debug]` to clear the log at process start.
-Set `log_max_bytes=0` to disable the size cap.
+Debug logs are written to `diagnostics/pico_286.log` under the directory that
+contains `pico_286.conf` and stop growing at the `[debug] log_max_bytes` cap,
+matching the bounded device-log behavior.  By default logs are appended across
+runs; set `log_truncate_on_start=1` in `[debug]` to clear the log at process
+start.  Set `log_max_bytes=0` to disable the size cap.
+
+Debug builds also enable a live debug-control mailbox by default.  The emulator
+polls `pico_286_debug.cmd` beside `pico_286.conf`, deletes it after reading,
+and writes `diagnostics/pico_286_debug.out` with either `ok 1` or `ok 0`.
+Memory dumps, emergency dumps, and debug-control binary artifacts are written
+under the same `diagnostics` directory.  Use the helper client from the
+repository root while the patch-copy executable is running:
+
+```powershell
+python homebrew\pico_286\tools\pico286_debug_client.py regs
+python homebrew\pico_286\tools\pico286_debug_client.py mem F000:FFF0 16
+python homebrew\pico_286\tools\pico286_debug_client.py screen debug_screen_rgb565.bin
+python homebrew\pico_286\tools\pico286_debug_client.py key 1c
+```
+
+Supported commands are `ping`, `regs`, `mem <address|seg:off> <length> [file]`,
+`vram [offset] [length] [file]`, `screen [file]`, `key`, `keydown`, `keyup`,
+`dump`, `stopdump`, and `help`.  Release builds default the mailbox to disabled;
+override `[debug] debug_control_enabled=1` only for intentional diagnostics.
 
 The Windows host has its own menu entry and shortcuts for debug-only actions
 that would normally be opened through handheld Fn combinations:
@@ -350,9 +417,7 @@ fdd1=sopwith.img
 
 [hard_drives]
 hdd0=hdd.hdd
-hdd0_geometry=65,16,63
 hdd1=hdd2.hdd
-hdd1_geometry=800,16,32
 ```
 
 `cpu_model` selects the emulated instruction compatibility level: `8086`,
@@ -393,17 +458,14 @@ This makes `cpu_mhz=10` roughly mean 0.75 MIPS for 8086, 1.5 MIPS for 80286,
 and 3.0 MIPS for 80386.  It is still a practical speed knob for this port,
 not a cycle-exact timing model.
 
-`target_fps` controls the main-loop frame budget.  At the default `60`, the
-`exec86()` pass targets about 16.7 ms.  Pico-286 adapts the `exec86()`
-instruction quantum every frame: when emulation itself is too slow, it
-estimates the quantum that would fit the target budget and steps down by at
-most one quarter; when there is spare CPU time, it grows back by one quarter up
-to the `cpu_mhz` limit.  Rendering overlays such as the on-screen keyboard do
-not reduce the CPU quantum.  The quantum never drops below 1000 instructions.
-The same target also sets the nominal audio packet cadence.  At 60 Hz this is
-about 735 stereo frames at 44.1 kHz, but delayed packets are sized from the
-actual elapsed time since the previous audio send, up to the 100 ms source
-buffer capacity.
+`target_fps` controls display pacing and the nominal audio packet cadence.  The
+host loop now runs one budgeted emulation pass per frame: at 60 Hz the first
+10 ms are reserved for small `exec86()` quanta of 100 instructions and audio
+sample generation, while virtual PIT/audio/cursor time is stretched across the
+full 16.7 ms frame.  The remaining frame time is reserved for rendering,
+overlays, buffer handoff, and sleeping when there is spare time.  If the
+emulation budget expires before the configured `cpu_mhz` instruction quota is
+complete, the frame still advances timers for the full display period.
 
 `scaling_filter` controls how the DOS image is resized when a large overlay,
 such as the on-screen keyboard, leaves less than the full display height for
@@ -441,9 +503,10 @@ The first 64 KB minus 16 bytes above 1 MB is exposed as the XMS High Memory
 Area.  `REQUEST_HMA` reserves that area, enables A20, and reduces reported
 free XMS memory by 64 KB until `RELEASE_HMA`.
 
-`profiling_enabled=1` enables runtime profiling summaries in `pico_286.log`.
-`profiling_log_ms` controls the reporting interval.  Profiling can also be
-compiled out completely with `build_pico_286.ps1 -DisableProfiling`.
+`profiling_enabled=1` enables runtime profiling summaries in
+`diagnostics/pico_286.log`.  `profiling_log_ms` controls the reporting
+interval.  Profiling can also be compiled out completely with
+`build_pico_286.ps1 -DisableProfiling`.
 
 ### CPU Test Floppy
 
@@ -527,9 +590,9 @@ images should be placed in `image_dir` and selected through the disk image
 menu.  `.img` remains a floppy-only extension in the menu so the FreeDOS
 diskettes keep their original names; hard disks use `.hdd` by default.
 
-`hdd0_geometry` and `hdd1_geometry` are optional CHS overrides in
-`cylinders,heads,sectors` order.  The current bundled hard disk images are
-33,546,240 bytes, which matches `65,16,63`.
+Hard-disk CHS geometry is derived automatically from the mounted image size
+and exposed through the BIOS Data Area fixed-disk count, `INT 13h AH=08h`,
+and fixed-disk parameter table vectors `INT 41h` / `INT 46h`.
 
 The R36SX hard-disk BIOS path also exposes basic Enhanced Disk Drive / LBA
 services through `INT 13h`: `AH=41h` checks extension presence, `AH=42h` reads
@@ -602,19 +665,19 @@ against the old switch-based decoder, pass `-DisableComputedGoto`:
 With `-DebugLog`, the device writes:
 
 ```text
-/mnt/sdcard/MIPS_NATIVE/pico_286/pico_286.log
+/mnt/sdcard/MIPS_NATIVE/pico_286/diagnostics/pico_286.log
 ```
 
-If that file cannot be opened, it writes:
+If that file cannot be opened, it tries the diagnostics fallback log:
 
 ```text
-/mnt/sdcard/pico_286.log
+/mnt/sdcard/MIPS_NATIVE/pico_286/diagnostics/pico_286_fallback.log
 ```
 
 The old on-screen debug text area and the `screen_text:*` log dumps are
-disabled.  Runtime diagnostics still go to `pico_286.log`, but the lower part
-of the framebuffer is cleared instead of drawing `DEBUG_VRAM` contents, and the
-emulated screen text is no longer copied into the log.
+disabled.  Runtime diagnostics still go to `diagnostics/pico_286.log`, but the
+lower part of the framebuffer is cleared instead of drawing `DEBUG_VRAM`
+contents, and the emulated screen text is no longer copied into the log.
 
 Primary R36SX Pico-286 builds now use WSL/GCC:
 
@@ -655,7 +718,7 @@ and audio buffer copies through shared helpers with portable fallbacks:
 Equivalent direct WSL command:
 
 ```powershell
-wsl bash -lc "cd /mnt/c/Work/r36sx_disasm && bash homebrew/pico_286/build_pico_286_wsl.sh --opt-level O3 --strip --out homebrew/pico_286/pico_286.gcc.o3"
+wsl --cd (Get-Location).Path --exec bash homebrew/pico_286/build_pico_286_wsl.sh --opt-level O3 --strip --out homebrew/pico_286/pico_286.gcc.o3
 ```
 
 The Windows/Zig script remains only as a fallback build path.  Zig/LLVM's MIPS

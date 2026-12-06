@@ -192,9 +192,7 @@ fdd1=sopwith.img
 
 [hard_drives]
 hdd0=hdd.hdd
-hdd0_geometry=65,16,63
 hdd1=hdd2.hdd
-hdd1_geometry=800,16,32
 ```
 
 `cpu_model` can be `8086`, `80286`, or `80386`.  The default is `80386`.
@@ -226,15 +224,14 @@ This makes `cpu_mhz=10` roughly mean 0.75 MIPS for 8086, 1.5 MIPS for 80286,
 and 3.0 MIPS for 80386.  It is a practical speed knob, not cycle-exact CPU
 timing.
 
-`target_fps` controls the main-loop frame budget.  The default `60` targets
-about 16.7 ms per `exec86()` pass.  Pico-286 automatically reduces the
-`exec86()` quantum when emulation itself overruns, grows it back when there is
-spare CPU time, caps it at the `cpu_mhz` limit, and never drops below 1000
-instructions per frame.  Rendering overlays such as the on-screen keyboard do
-not reduce the CPU quantum.  The same target also sets the nominal audio packet
-cadence.  At 60 Hz this is about 735 stereo frames at 44.1 kHz, but delayed
-packets are sized from the actual elapsed time since the previous audio send,
-up to the 100 ms source buffer capacity.
+`target_fps` controls display pacing and the nominal audio packet cadence.  The
+host loop runs one budgeted emulation pass per frame: at 60 Hz the first 10 ms
+are reserved for small `exec86()` quanta of 100 instructions and audio sample
+generation, while virtual PIT/audio/cursor time is stretched across the full
+16.7 ms frame.  The remaining frame time is reserved for rendering, overlays,
+buffer handoff, and sleeping when there is spare time.  If the emulation budget
+expires before the configured `cpu_mhz` instruction quota is complete, the
+frame still advances timers for the full display period.
 
 Minimal banked VBE modes `103h` (800x600x8 packed pixel) and `114h`
 (800x600x16 RGB565) are supported.  The banked VGA window is `A000:0000`, and
@@ -280,11 +277,14 @@ first 64 KB minus 16 bytes above 1 MB; `REQUEST_HMA` reserves it and enables
 A20.
 
 Set `profiling_enabled=1` to write periodic performance summaries to
-`pico_286.log`.  `profiling_log_ms` controls the interval.  Profiling can be
-compiled out with `build_pico_286.ps1 -DisableProfiling`.
-Set `log_truncate_on_start=1` in `[debug]` to clear `pico_286.log` at process
-start; the default `0` keeps append-only logs.  `log_max_bytes` sets the log
-file cap in bytes, with `2097152` as the default and `0` meaning no cap.
+`diagnostics/pico_286.log`.  `profiling_log_ms` controls the interval.
+Profiling can be compiled out with `build_pico_286.ps1 -DisableProfiling`.
+Set `log_truncate_on_start=1` in `[debug]` to clear
+`diagnostics/pico_286.log` at process start; the default `0` keeps append-only
+logs.  `log_max_bytes` sets the log file cap in bytes, with `2097152` as the
+default and `0` meaning no cap.  `diagnostics_dir` controls where logs,
+debug-control responses, memory dumps, emergency dumps, and debug artifact
+files are written.
 
 Set `screenshot_format=png` for compressed screenshots or
 `screenshot_format=bmp` for uncompressed 24-bit BMP output.  Both formats are
