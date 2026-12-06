@@ -57,8 +57,8 @@ selector-instruction matrices; repeated/reserved prefixes; early 8086 IDIV
 boundaries; linear-address wrap; IRQ/NMI/debug ordering; x87 generation and
 precision; host C undefined behavior; and integrated all-mode coverage.
 
-The uncommitted LOOP/JCXZ improvements are part of the inspected working
-tree, but do not close X86-11/12. Passing test386/test286 or booting Doom is
-not a complete Intel/AMD instruction-conformance certificate. Intel's
+The LOOP/JCXZ improvements cover the protected-mode cases listed in the
+detailed backlog, but do not close X86-11/12. Passing test386/test286 or
+booting Doom is not a complete Intel/AMD instruction-conformance certificate. Intel's
 generation-specific manuals take precedence over later AMD64 extensions;
 the detailed backlog records the primary manuals used for each finding.

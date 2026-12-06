@@ -255,8 +255,8 @@ target. It does not prefetch/translate the target. Lower-model interpreters
 and real/v86 IP handling are unchanged. **This is not complete JMP or branch
 conformance:** real/v86, all ModRM/SIB combinations, operand split-page/segment
 faults, mixed fault priorities and external interruption still need tests.
-CALL/RET/LOOP target-width/limit paths remain separate audit work; Jcc has
-its own matrix below.
+CALL/RET target-width/limit paths remain separate audit work; Jcc and
+LOOP/JCXZ have their own matrices below.
 
 Primary references: [Intel 80386 JMP](https://www.scs.stanford.edu/05au-cs240c/lab/i386/JMP.htm),
 [instruction pointer 2.3.4.3](https://www.scs.stanford.edu/05au-cs240c/lab/i386/s02_03.htm),
@@ -319,7 +319,7 @@ phase 06 case 1 (#DB instead of #GP). The fix uses operand-size truncation
 and CS.limit validation only when the condition is true. Fixed-16-bit
 8086/286 paths retain their prior code. Real/v86 segment semantics, fetch
 segment-limit/partial-immediate faults, arbitrary displacement values,
-LOCK/repeated-prefix handling, IRQ/NMI and JCXZ/JECXZ remain separate work.
+LOCK/repeated-prefix handling and IRQ/NMI remain separate work.
 This matrix does not certify all control-transfer instructions.
 
 References: [Intel 80386 Jcc](https://www.scs.stanford.edu/05au-cs240c/lab/i386/Jcc.htm),
@@ -329,6 +329,68 @@ These vendor manuals are hosted on mirrors. The Intel HTML transcription's
 JLE descriptions incorrectly say AND; its equivalent JNG descriptions and
 the AMD table give the correct `ZF || (SF != OF)`, used by the test oracle.
 No AMD64-only behavior is imported into the original 386 model.
+
+## LOOP and JCXZ regression ROM
+
+`cpu386_loops.asm` tests `LOOPNE/LOOPNZ`, `LOOPE/LOOPZ`, `LOOP` and
+`JCXZ/JECXZ` (`E0h..E3h`) in thirteen phases. Each phase has 8192 CPL3
+cases: four opcodes x eight ECX inputs x all 32 CF/PF/ZF/SF/OF images x
+CS.D x operand size x address size. AF/DF vary as in the Jcc harness.
+Inputs are `0`, `1`, `2`, `10000h`, `10001h`, `7FFFFFFFh`, `80000000h`
+and `FFFFFFFFh`. NASM computes expected ECX and branch decisions independently
+of guest LOOP. CX decrement preserves the high half; ECX decrement may borrow
+from it. JCXZ/JECXZ never changes the counter. Operand size controls the
+target independently of address size's counter selection.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_loops.ps1 -Tag loops-msvc -VerifyOracle
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_cpu386_loops.ps1 -Exe homebrew/pico_286/build/pico_286_win_mingw.exe -Tag loops-mingw -VerifyOracle
+```
+
+The phases follow the Jcc table above: forward/backward, high EIP, crossing
+64 KiB, underflow, exact/invalid CS.limit, rel8 endpoints, missing target or
+fall-through pages, high-address #GP, and missing displacement. A not-taken
+branch must ignore the unused target, but must still fetch its displacement.
+Full execution checks **106496 cases, 184576 #DB traps and 24064 faults**.
+
+The handler checks vector/error, saved CS:EIP/SS:ESP, flags including RF,
+all GPRs/selectors, CR2, DR6.BS and stack canaries. A #GP on the branch or
+#PF fetching its displacement must preserve the input ECX. A target-fetch
+#PF occurs after retirement and must retain the decremented ECX instead.
+In phases 06/11, the #GP handler repairs the code descriptor limit and uses
+IRETD to retry the faulting instruction, then checks the branch and target
+NOP with TF. The retry must decrement only once, not twice. Successful
+branches/fall-through in the other phases likewise check both TF boundaries.
+
+Pass requires `CPU386 LOOPS PASS phase=NN cases=8192` plus POST FF in every
+phase. Failure reports phase, hexadecimal case/check/step and actual/expected
+values. Row bits are opcode[1:0], count input[4:2], flags[9:5], address32[10],
+operand32[11] and CS.D[12]. Check IDs match the Jcc ROM; ECX is part of check
+4. `-VerifyOracle` deliberately corrupts EIP (1041h instead of 1040h) and
+ECX (FFFEh instead of FFFFh) in separate runs; only those exact first-case
+failures count as rejection. `-Phase 6` isolates the limit/retry phase.
+The runner scans each ROM, attaches no disks and restores the build config.
+
+Reverified on 2026-12-06 with the Windows x64 MSVC O2 debug build:
+`test_cpu386_loops.ps1 -Tag loops-dec06 -VerifyOracle` passed all 13 phases
+and rejected both deliberately wrong oracles. Each of the 15 assembled ROMs
+was 64 KiB for its phase and scanned without threats before execution.
+The build also contained the pending real-mode VGA BIOS hook, which is not
+used by these custom test ROMs. Results are under the patch
+`diagnostics/compiler-loops-dec06-*` directories.
+
+The pre-fix EXEs fail phase 02 case 800h with 1040h instead of 11040h, and
+phase 06 case 0 with #DB instead of #GP. The fix validates/truncates taken
+targets before committing the LOOP counter. Fixed-16-bit interpreters retain
+their old branch handling without new 386 protection checks. Real/v86 limits,
+fetch segment-limit faults, prefix corner cases, IRQ/NMI and long-running
+multi-iteration loops remain outside this matrix, not assumed correct.
+
+References: [Intel 80386 LOOP](https://www.scs.stanford.edu/05au-cs240c/lab/i386/LOOP.htm),
+[Jcc/JCXZ](https://www.scs.stanford.edu/05au-cs240c/lab/i386/Jcc.htm),
+[fault restart, PRM 9.1](https://www.scs.stanford.edu/05au-cs240c/lab/i386/s09_01.htm),
+and [AMD APM vol.3 rev.3.19, JrCXZ p.184 / LOOPcc pp.204-205](https://kib.kiev.ua/x86docs/AMD/AMD64/24594_APM_v3-r3.19.pdf).
+These are vendor-authored manuals on mirrors; 64-bit extensions are not used.
 
 ## Far CALL/JMP encoding and pointer regression ROM
 
