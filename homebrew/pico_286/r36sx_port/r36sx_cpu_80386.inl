@@ -330,7 +330,7 @@ static inline void r36sx_cpu_near_jump(uint32_t target,
                                        uint8_t operand32,
                                        uint32_t fault_ip)
 {
-    /* Intel 80386 JMP/taken Jcc: truncate by operand size before CS.limit.
+    /* Intel 80386 near branches: truncate by operand size before CS.limit.
      * A limit violation faults on the branch, not on the target's fetch.
      * Do not translate/prefetch the target: a target-page #PF belongs to
      * the following instruction and must retain the committed target EIP. */
