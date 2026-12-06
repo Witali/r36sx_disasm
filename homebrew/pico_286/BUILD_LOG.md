@@ -1,5 +1,78 @@
 # pico-286 Build Log
 
+## 2026-12-06 DOS4GW timedemo and VGA mode round trip verified
+
+Verified `test_doom_timedemo.ps1` as documented in [tests/README.md](tests/README.md).
+The test uses WSL mtools and private copies of the FreeDOS and Doom images;
+neither source disk nor the active patch config was changed.
+
+- MSVC x64 O2 debug build with `-DebugLog -NoPatchCopy`, normal BIOS,
+  80386 at 50 MHz, 8 MiB RAM, optional INT 2Fh/XMS shim disabled.
+- The working-tree build first passed both runs (2134 game tics in 3064 and
+  3015 real tics). A second build from `f13e5750` plus only the two VGA BIOS
+  source edits excludes the pending LOOP/JCXZ changes. That build is 836608
+  bytes, SHA256
+  `EB53C07364E7ADFBB1699FCF21A96E2D446ECFB91E0EB93CA031C78214ED9211`.
+  Defender found no threats in either EXE.
+- Both runs on the isolated build completed demo3: **2134 game tics** in
+  3211 and 2942 real tics. Each captured a nonblank RGB565 frame with
+  CR0.PE=1 and VGA 13h, then the DOS completion marker with CR0.PE=0 and
+  VGA 03h. The second run used the same FreeDOS session; no emulator reset
+  or host-side VGA restore was performed.
+- The trace contains two real-mode BIOS entries for AX=0013h and two
+  13h-to-03h restores, with no protected INT 10h mode-setting fallback.
+  An earlier check captured an all-black frame before Doom had drawn;
+  the runner now waits for actual pixels instead of treating that as failure.
+- `smoke_windows_build.ps1` also passed test386 and test286 (POST 80:FF)
+  on the isolated build after scanning the ROMs. The test386 EE-output
+  SHA256 was
+  `F09AB657081F52C559A8B64F843B8293B4CFF0DA164893DBD904822C81C04A19`.
+
+Logs, text-page snapshots and frames are in the patch diagnostics directory
+under `doom-timedemo-20261206-125959-205` and `compiler-dos4gw-bios-*`.
+The test does not cover sound, MIPS, virtual-8086 BIOS reflection, or the
+separate XMS lock/unlock gap. No patch executable was replaced.
+
+## 2026-12-06 DOS4GW BIOS-entry investigation
+
+The user requested integration before this candidate was fully verified.
+Only committed `single-loop` work was merged into `main` (merge `baf616b4`,
+branch catalog `9ac6f347`) and both branches were pushed. The following CPU
+edits, existing LOOP work, and local patch configuration were excluded.
+
+Removed the protected INT 10h mode-setting side effect experimentally. Intel
+80386 PRM, INT, specifies IDT-gate delivery, not execution of a BIOS service.
+The guest handler has not run when protected interrupt delivery returns.
+The embedded XT ROM video entry is F000:F065 (`bios/pcxtbios.asm`); saved-vector
+far calls can bypass the emulator's INT interception and reach its CGA code.
+The candidate shares the VGA HLE service with that real-mode firmware entry
+and returns using the existing IRET instruction. No protected-vector shortcut
+is added. Unsupported services and test ROMs are not intercepted there.
+
+Built with `build_pico_286_windows.ps1 -DebugLog -NoPatchCopy` (MSVC, existing
+warnings). Initial build failed on an inherited GIT_CONFIG_COUNT environment
+entry; setting it to 0 in the build process only allowed the build to finish.
+Output `build/pico_286_win.exe`: 836608 bytes, SHA256
+`8847d877869fc19e87a951fbabc89797e35d28a1e90a05c4a3990ea66bd796a6`.
+`tools/scan-download.ps1` reported no threats before execution.
+
+Temporary runner and logs are in the patch `diagnostics/` directory:
+`run-doom-video.ps1`, `doom-no-fallback`, `doom-no-fallback-raw`,
+`doom-bios-entry`, and `doom-bios-entry-90`. WSL mtools edited only cloned
+`hdd.hdd`/`hdd2.hdd` images (partition offsets 32256/16384). The runner restores
+the build configuration and never changes the user's patch config or disks.
+Command in the guest: `doom -config min.cfg -timedemo demo3 -nosound`.
+With INT 2F compatibility disabled, the no-fallback baseline stayed in text
+mode; the candidate logged the real ROM entry with AX=0013. After 90 seconds,
+the debug mailbox reported CR0=11h, PM=1, CS=0170h, video mode=13h and saved a
+640x480 RGB565 frame. That initial test did not wait for demo completion.
+The earlier run with the default XMS shim failed on unsupported lock/unlock
+services; that is a separate issue, not evidence of a VGA failure.
+
+Primary references: [Intel 80386 PRM, INT](https://www.ardent-tool.com/CPU/docs/Intel/386/manuals/prref386/INT.htm)
+and [IBM VGA/XGA Technical Reference, May 1992 draft](https://bitsavers.trailing-edge.com/pdf/ibm/pc/cards/IBM_VGA_XGA_Technical_Reference_Manual_May92.pdf),
+VGA sequencer, graphics controller, CRTC and programming sections.
+
 ## 2026-09-27 Cygwin MinGW build verified at 5dc93570
 
 Rebuilt the requested native Windows variant using the existing compiler

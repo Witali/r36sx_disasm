@@ -3,6 +3,31 @@
 This directory stores CPU and platform test sources that are useful for the
 R36SX Pico-286 port.
 
+## DOS/4GW Doom timedemo
+
+Build with `build_pico_286_windows.ps1 -DebugLog -NoPatchCopy` (leave
+protected-mode diagnostics enabled), then run from the repository root:
+
+```powershell
+$images = 'patches/disk_image_patch_pico_286/MIPS_NATIVE/pico_286/images'
+powershell -ExecutionPolicy Bypass -File homebrew/pico_286/tests/test_doom_timedemo.ps1 -Exe homebrew/pico_286/build/pico_286_win.exe -BootImage "$images/hdd.hdd" -DoomImage "$images/hdd2.hdd"
+```
+
+Requires WSL mtools, a FreeDOS boot image with the first FAT partition at LBA
+63, and a second image with Doom in `D:\DOSBENCH\MARKS\DOOMS`. The runner
+copies both images into a new patch `diagnostics/doom-timedemo-*` directory,
+installs a test startup batch only on the clone, and uses a private config.
+It uses the embedded normal BIOS, 80386 at 50 MHz, 8 MiB RAM, and disables the
+optional INT 2Fh/XMS shim to exercise the extender's native mode transitions.
+
+The same FreeDOS session runs `doom -config min.cfg -timedemo demo3 -nosound`
+twice without resetting the emulator. Each run must reach protected mode
+with a nonblank VGA 13h frame, report completed demo timing, and return to
+real-mode VGA 03h with the DOS batch's completion marker visible. The BIOS
+trace must show two calls to the real ROM entry for mode 13h, two transitions
+back to 03h, and no protected-mode VGA fallback. This tests these Doom
+transitions, not all DOS extenders, VGA modes, or DOS memory managers.
+
 ## Instruction fault regression ROM
 
 `cpu386_faults.asm` is a standalone 64 KiB BIOS ROM testing real production

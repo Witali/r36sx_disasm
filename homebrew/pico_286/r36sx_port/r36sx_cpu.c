@@ -5830,268 +5830,297 @@ static void r36sx_bios_int15_cpu_type(void)
     CPU_FL_CF = 0;
 }
 
-static void r36sx_cpu_intcall86_real(uint8_t intnum) {
-    switch (intnum) {
-        case 0x10: {
-            switch (CPU_AH) {
-                case 0x4F:
-                    r36sx_bios_vesa();
-                    return;
-                case 0x01:
-                    if (cursor_start != CPU_CH || cursor_end != CPU_CL) {
-                        cursor_start = CPU_CH;
-                        cursor_end = CPU_CL;
+/* Shared high-level VGA BIOS implementation. The real-mode INT dispatcher
+ * and the firmware entry address must expose the same services: DOS extenders
+ * and interrupt hooks may use PUSHF / CALL FAR through a saved IVT pointer. */
+static uint8_t r36sx_bios_video_service(void)
+{
+    switch (CPU_AH) {
+        case 0x4F:
+            r36sx_bios_vesa();
+            return 1;
+        case 0x01:
+            if (cursor_start != CPU_CH || cursor_end != CPU_CL) {
+                cursor_start = CPU_CH;
+                cursor_end = CPU_CL;
+                r36sx_pico286_video_mark_dirty();
+            }
+            /* BDA stores cursor end at 40:60 and start at 40:61. */
+            FIRST_RAM_PAGE[R36SX_BDA_CURSOR_END] = CPU_CL;
+            FIRST_RAM_PAGE[R36SX_BDA_CURSOR_START] = CPU_CH;
+            return 1;
+        case 0x02:
+            r36sx_bios_set_cursor(CPU_BH, CPU_DL, CPU_DH);
+            return 1;
+        case 0x03:
+            CPU_CH = cursor_start;
+            CPU_CL = cursor_end;
+            CPU_DH = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
+                                    (CPU_BH & 7u) * 2u + 1u];
+            CPU_DL = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
+                                    (CPU_BH & 7u) * 2u];
+            return 1;
+        case 0x06:
+            r36sx_bios_scroll_text_window(r36sx_bios_active_page(),
+                                          CPU_CH, CPU_CL, CPU_DH,
+                                          CPU_DL, CPU_AL, CPU_BH, 1);
+            return 1;
+        case 0x07:
+            r36sx_bios_scroll_text_window(r36sx_bios_active_page(),
+                                          CPU_CH, CPU_CL, CPU_DH,
+                                          CPU_DL, CPU_AL, CPU_BH, -1);
+            return 1;
+        case 0x08: {
+            uint8_t page = CPU_BH & 7u;
+            uint8_t col = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
+                                         page * 2u];
+            uint8_t row = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
+                                         page * 2u + 1u];
+            uint32_t index = r36sx_bios_text_index(page, col, row);
+            CPU_AL = index < VIDEORAM_SIZE ? (uint8_t)(VIDEORAM[index] & 0xffu) : ' ';
+            CPU_AH = index + 1u < VIDEORAM_SIZE ? (uint8_t)(VIDEORAM[index + 1u] & 0xffu) : 0x07;
+            return 1;
+        }
+        case 0x09:
+        case 0x0a: {
+            uint8_t page = CPU_BH & 7u;
+            uint8_t col = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
+                                         page * 2u];
+            uint8_t row = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
+                                         page * 2u + 1u];
+            uint8_t attr = CPU_AH == 0x09 ? CPU_BL :
+                           r36sx_bios_read_text_attr(page, col, row);
+            uint16_t count = CPU_CX ? CPU_CX : 1u;
+            for (uint16_t i = 0; i < count; i++) {
+                uint16_t pos = (uint16_t)col + i;
+                uint8_t write_col = (uint8_t)(pos % r36sx_bios_text_cols());
+                uint8_t write_row = (uint8_t)(row + pos / r36sx_bios_text_cols());
+                if (write_row < r36sx_bios_text_rows()) {
+                    r36sx_bios_write_text_cell(page, write_col,
+                                               write_row, CPU_AL, attr);
+                }
+            }
+            if (videomode >= 8 && videomode <= 0x13) {
+                tga_draw_char(CPU_AL, CURSOR_X, CURSOR_Y, attr & 0x0f);
+            }
+            return 1;
+        }
+        case 0x0e:
+            if (videomode >= 8 && videomode <= 0x13) {
+                tga_draw_char(CPU_AL, CURSOR_X, CURSOR_Y, CPU_BL ? CPU_BL : 9);
+            }
+            r36sx_bios_teletype(CPU_BH, CPU_AL, CPU_BL);
+            return 1;
+        case 0x0f:
+            CPU_AL = r36sx_bios_video_status_mode();
+            CPU_AH = FIRST_RAM_PAGE[R36SX_BDA_VIDEO_COLUMNS];
+            CPU_BH = r36sx_bios_active_page();
+            return 1;
+        case 0x13: {
+            uint8_t mode = CPU_AL;
+            uint8_t page = CPU_BH & 7u;
+            uint8_t attr = CPU_BL;
+            uint8_t old_col = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
+                                             page * 2u];
+            uint8_t old_row = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
+                                             page * 2u + 1u];
+            uint32_t memloc = CPU_ES * 16u + CPU_BP;
+
+            r36sx_bios_set_cursor(page, CPU_DL, CPU_DH);
+            for (uint16_t i = 0; i < CPU_CX; i++) {
+                uint8_t ch = read86(memloc++);
+                if (mode & 0x02u) {
+                    attr = read86(memloc++);
+                }
+                r36sx_bios_teletype(page, ch, attr);
+            }
+            if ((mode & 0x01u) == 0) {
+                r36sx_bios_set_cursor(page, old_col, old_row);
+            }
+            return 1;
+        }
+        case 0x00:
+            // http://www.techhelpmanual.com/114-video_modes.html
+            // http://www.techhelpmanual.com/89-video_memory_layouts.html
+            r36sx_bios_set_video_mode(CPU_AL, "real");
+            return 1;
+        case 0x05: /* Select Active Page */ {
+            if (CPU_AL >= 0x80) {
+                uint8_t CRTCPU = FIRST_RAM_PAGE[BIOS_CRTCPU_PAGE];
+                switch (CPU_AL) {
+                    case 0x80: /* read CRT/CPU page registers */
+                        CPU_BH = CRTCPU & 7;
+                        CPU_BL = (CRTCPU >> 3) & 7;
+                        break;
+                    case 0x81: /* set CPU page register to value in BL */
+                        CRTCPU = (CRTCPU & 0xc7) | ((CPU_BL & 7) << 3);
+                        break;
+                    case 0x82: /* set CRT page register to value in BH */
+                        CRTCPU = (CRTCPU & 0xf8) | (CPU_BH & 7);
+                        break;
+                    case 0x83: /* set CRT and CPU page registers in BH and BL */
+                        CRTCPU = (CRTCPU & 0xc0) | (CPU_BH & 7) | ((CPU_BL & 7) << 3);
+                        break;
+                }
+                tga_portout(0x3df, CRTCPU);
+                FIRST_RAM_PAGE[BIOS_CRTCPU_PAGE] = CRTCPU;
+                return 1;
+            }
+
+            FIRST_RAM_PAGE[R36SX_BDA_ACTIVE_PAGE] = CPU_AL & 7u;
+            r36sx_bios_set_cursor(FIRST_RAM_PAGE[R36SX_BDA_ACTIVE_PAGE],
+                                  FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE + FIRST_RAM_PAGE[R36SX_BDA_ACTIVE_PAGE] * 2u],
+                                  FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE + FIRST_RAM_PAGE[R36SX_BDA_ACTIVE_PAGE] * 2u + 1u]);
+            r36sx_pico286_video_mark_dirty();
+            return 1;
+        }
+        case 0x10:
+            switch (CPU_AL) {
+                case 0x00: {
+                    uint8_t color_index = CPU_BL & 0xF;
+                    uint8_t color_byte = CPU_BH;
+
+                    const uint16_t r = (((color_byte >> 2) & 1) << 1) + (color_byte >> 5 & 1);
+                    const uint16_t g = (((color_byte >> 1) & 1) << 1) + (color_byte >> 4 & 1);
+                    const uint16_t b = (((color_byte >> 0) & 1) << 1) + (color_byte >> 3 & 1);
+
+                    if (videomode <= 0xa) {
+                        if (tga_palette_map[color_index] != color_byte) {
+                            tga_palette_map[color_index] = color_byte;
+                            r36sx_pico286_video_mark_dirty();
+                        }
+                    } else {
+                        uint32_t color = rgb((r * 85), (g * 85), (b * 85));
+                        if (vga_palette[color_index] != color) {
+                            vga_palette[color_index] = color;
+                            r36sx_pico286_vga_palette565_set(color_index,
+                                                             color);
+                            r36sx_pico286_video_mark_dirty();
+                        }
+#if PICO_ON_DEVICE
+                        graphics_set_palette(color_index, vga_palette[color_index]);
+#endif
+                    }
+                    return 1;
+                }
+                case 0x02: {
+                    uint32_t memloc = CPU_ES * 16 + CPU_DX;
+                    for (int color_index = 0; color_index < 16; color_index++) {
+                        uint8_t color_byte = read86(memloc++);
+                        const uint8_t r = (((color_byte >> 2) & 1) << 1) + (color_byte >> 5 & 1);
+                        const uint8_t g = (((color_byte >> 1) & 1) << 1) + (color_byte >> 4 & 1);
+                        const uint8_t b = (((color_byte >> 0) & 1) << 1) + (color_byte >> 3 & 1);
+
+                        uint32_t color = rgb((r * 85), (g * 85), (b * 85));
+                        if (vga_palette[color_index] != color) {
+                            vga_palette[color_index] = color;
+                            r36sx_pico286_vga_palette565_set(color_index,
+                                                             color);
+                            r36sx_pico286_video_mark_dirty();
+                        }
+#if PICO_ON_DEVICE
+                        graphics_set_palette(color_index, vga_palette[color_index]);
+#endif
+                    }
+                    // TODO: Overscan/Border 17th color
+                    return 1;
+                }
+                case 0x03: {
+                    uint8_t old_blinking = cga_blinking;
+                    cga_blinking = CPU_BL ? 0x7F : 0xFF;
+                    cga_blinking_lock = !CPU_BL;
+                    if (old_blinking != cga_blinking) {
                         r36sx_pico286_video_mark_dirty();
                     }
-                    /* BDA stores cursor end at 40:60 and start at 40:61. */
-                    FIRST_RAM_PAGE[R36SX_BDA_CURSOR_END] = CPU_CL;
-                    FIRST_RAM_PAGE[R36SX_BDA_CURSOR_START] = CPU_CH;
-                    return;
-                case 0x02:
-                    r36sx_bios_set_cursor(CPU_BH, CPU_DL, CPU_DH);
-                    return;
-                case 0x03:
-                    CPU_CH = cursor_start;
-                    CPU_CL = cursor_end;
-                    CPU_DH = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
-                                            (CPU_BH & 7u) * 2u + 1u];
-                    CPU_DL = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
-                                            (CPU_BH & 7u) * 2u];
-                    return;
-                case 0x06:
-                    r36sx_bios_scroll_text_window(r36sx_bios_active_page(),
-                                                  CPU_CH, CPU_CL, CPU_DH,
-                                                  CPU_DL, CPU_AL, CPU_BH, 1);
-                    return;
-                case 0x07:
-                    r36sx_bios_scroll_text_window(r36sx_bios_active_page(),
-                                                  CPU_CH, CPU_CL, CPU_DH,
-                                                  CPU_DL, CPU_AL, CPU_BH, -1);
-                    return;
-                case 0x08: {
-                    uint8_t page = CPU_BH & 7u;
-                    uint8_t col = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
-                                                 page * 2u];
-                    uint8_t row = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
-                                                 page * 2u + 1u];
-                    uint32_t index = r36sx_bios_text_index(page, col, row);
-                    CPU_AL = index < VIDEORAM_SIZE ? (uint8_t)(VIDEORAM[index] & 0xffu) : ' ';
-                    CPU_AH = index + 1u < VIDEORAM_SIZE ? (uint8_t)(VIDEORAM[index + 1u] & 0xffu) : 0x07;
-                    return;
+                    //printf("[CPU] INT BL 0x%02x\r\n", CPU_BL);
+                    return 1;
                 }
-                case 0x09:
-                case 0x0a: {
-                    uint8_t page = CPU_BH & 7u;
-                    uint8_t col = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
-                                                 page * 2u];
-                    uint8_t row = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
-                                                 page * 2u + 1u];
-                    uint8_t attr = CPU_AH == 0x09 ? CPU_BL :
-                                   r36sx_bios_read_text_attr(page, col, row);
-                    uint16_t count = CPU_CX ? CPU_CX : 1u;
-                    for (uint16_t i = 0; i < count; i++) {
-                        uint16_t pos = (uint16_t)col + i;
-                        uint8_t write_col = (uint8_t)(pos % r36sx_bios_text_cols());
-                        uint8_t write_row = (uint8_t)(row + pos / r36sx_bios_text_cols());
-                        if (write_row < r36sx_bios_text_rows()) {
-                            r36sx_bios_write_text_cell(page, write_col,
-                                                       write_row, CPU_AL, attr);
-                        }
-                    }
-                    if (videomode >= 8 && videomode <= 0x13) {
-                        tga_draw_char(CPU_AL, CURSOR_X, CURSOR_Y, attr & 0x0f);
-                    }
-                    return;
+                case 0x10: {
+                    // Set One DAC Color Register
+                    vga_set_dac_color(CPU_BL, CPU_DH, CPU_CH, CPU_CL);
+                    return 1;
                 }
-                case 0x0e:
-                    if (videomode >= 8 && videomode <= 0x13) {
-                        tga_draw_char(CPU_AL, CURSOR_X, CURSOR_Y, CPU_BL ? CPU_BL : 9);
-                    }
-                    r36sx_bios_teletype(CPU_BH, CPU_AL, CPU_BL);
-                    return;
-                case 0x0f:
-                    CPU_AL = r36sx_bios_video_status_mode();
-                    CPU_AH = FIRST_RAM_PAGE[R36SX_BDA_VIDEO_COLUMNS];
-                    CPU_BH = r36sx_bios_active_page();
-                    return;
-                case 0x13: {
-                    uint8_t mode = CPU_AL;
-                    uint8_t page = CPU_BH & 7u;
-                    uint8_t attr = CPU_BL;
-                    uint8_t old_col = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
-                                                     page * 2u];
-                    uint8_t old_row = FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE +
-                                                     page * 2u + 1u];
-                    uint32_t memloc = CPU_ES * 16u + CPU_BP;
-
-                    r36sx_bios_set_cursor(page, CPU_DL, CPU_DH);
+                case 0x12: {
+                    // set block of DAC color registers               VGA
+                    uint32_t memloc = CPU_ES * 16 + CPU_DX;
                     for (uint16_t i = 0; i < CPU_CX; i++) {
-                        uint8_t ch = read86(memloc++);
-                        if (mode & 0x02u) {
-                            attr = read86(memloc++);
-                        }
-                        r36sx_bios_teletype(page, ch, attr);
+                        uint8_t color_index = (uint8_t)(CPU_BX + i);
+                        uint8_t red = read86(memloc++);
+                        uint8_t green = read86(memloc++);
+                        uint8_t blue = read86(memloc++);
+                        vga_set_dac_color(color_index, red, green, blue);
                     }
-                    if ((mode & 0x01u) == 0) {
-                        r36sx_bios_set_cursor(page, old_col, old_row);
-                    }
-                    return;
+                    return 1;
                 }
-                case 0x00:
-                    // http://www.techhelpmanual.com/114-video_modes.html
-                    // http://www.techhelpmanual.com/89-video_memory_layouts.html
-                    r36sx_bios_set_video_mode(CPU_AL, "real");
-                    return;
-                case 0x05: /* Select Active Page */ {
-                    if (CPU_AL >= 0x80) {
-                        uint8_t CRTCPU = FIRST_RAM_PAGE[BIOS_CRTCPU_PAGE];
-                        switch (CPU_AL) {
-                            case 0x80: /* read CRT/CPU page registers */
-                                CPU_BH = CRTCPU & 7;
-                                CPU_BL = (CRTCPU >> 3) & 7;
-                                break;
-                            case 0x81: /* set CPU page register to value in BL */
-                                CRTCPU = (CRTCPU & 0xc7) | ((CPU_BL & 7) << 3);
-                                break;
-                            case 0x82: /* set CRT page register to value in BH */
-                                CRTCPU = (CRTCPU & 0xf8) | (CPU_BH & 7);
-                                break;
-                            case 0x83: /* set CRT and CPU page registers in BH and BL */
-                                CRTCPU = (CRTCPU & 0xc0) | (CPU_BH & 7) | ((CPU_BL & 7) << 3);
-                                break;
-                        }
-                        tga_portout(0x3df, CRTCPU);
-                        FIRST_RAM_PAGE[BIOS_CRTCPU_PAGE] = CRTCPU;
-                        return;
-                    }
-
-                    FIRST_RAM_PAGE[R36SX_BDA_ACTIVE_PAGE] = CPU_AL & 7u;
-                    r36sx_bios_set_cursor(FIRST_RAM_PAGE[R36SX_BDA_ACTIVE_PAGE],
-                                          FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE + FIRST_RAM_PAGE[R36SX_BDA_ACTIVE_PAGE] * 2u],
-                                          FIRST_RAM_PAGE[R36SX_BDA_CURSOR_POS_BASE + FIRST_RAM_PAGE[R36SX_BDA_ACTIVE_PAGE] * 2u + 1u]);
-                    r36sx_pico286_video_mark_dirty();
-                    return;
+                case 0x15: {
+                    // Read One DAC Color Register
+                    const uint8_t color_index = CPU_BX & 0xFF;
+                    vga_get_dac_color(color_index, &CPU_DH, &CPU_CH, &CPU_CL);
+                    return 1;
                 }
-                case 0x10:
-                    switch (CPU_AL) {
-                        case 0x00: {
-                            uint8_t color_index = CPU_BL & 0xF;
-                            uint8_t color_byte = CPU_BH;
-
-                            const uint16_t r = (((color_byte >> 2) & 1) << 1) + (color_byte >> 5 & 1);
-                            const uint16_t g = (((color_byte >> 1) & 1) << 1) + (color_byte >> 4 & 1);
-                            const uint16_t b = (((color_byte >> 0) & 1) << 1) + (color_byte >> 3 & 1);
-
-                            if (videomode <= 0xa) {
-                                if (tga_palette_map[color_index] != color_byte) {
-                                    tga_palette_map[color_index] = color_byte;
-                                    r36sx_pico286_video_mark_dirty();
-                                }
-                            } else {
-                                uint32_t color = rgb((r * 85), (g * 85), (b * 85));
-                                if (vga_palette[color_index] != color) {
-                                    vga_palette[color_index] = color;
-                                    r36sx_pico286_vga_palette565_set(color_index,
-                                                                     color);
-                                    r36sx_pico286_video_mark_dirty();
-                                }
-#if PICO_ON_DEVICE
-                                graphics_set_palette(color_index, vga_palette[color_index]);
-#endif
-                            }
-                            return;
-                        }
-                        case 0x02: {
-                            uint32_t memloc = CPU_ES * 16 + CPU_DX;
-                            for (int color_index = 0; color_index < 16; color_index++) {
-                                uint8_t color_byte = read86(memloc++);
-                                const uint8_t r = (((color_byte >> 2) & 1) << 1) + (color_byte >> 5 & 1);
-                                const uint8_t g = (((color_byte >> 1) & 1) << 1) + (color_byte >> 4 & 1);
-                                const uint8_t b = (((color_byte >> 0) & 1) << 1) + (color_byte >> 3 & 1);
-
-                                uint32_t color = rgb((r * 85), (g * 85), (b * 85));
-                                if (vga_palette[color_index] != color) {
-                                    vga_palette[color_index] = color;
-                                    r36sx_pico286_vga_palette565_set(color_index,
-                                                                     color);
-                                    r36sx_pico286_video_mark_dirty();
-                                }
-#if PICO_ON_DEVICE
-                                graphics_set_palette(color_index, vga_palette[color_index]);
-#endif
-                            }
-                            // TODO: Overscan/Border 17th color
-                            return;
-                        }
-                        case 0x03: {
-                            uint8_t old_blinking = cga_blinking;
-                            cga_blinking = CPU_BL ? 0x7F : 0xFF;
-                            cga_blinking_lock = !CPU_BL;
-                            if (old_blinking != cga_blinking) {
-                                r36sx_pico286_video_mark_dirty();
-                            }
-                            //printf("[CPU] INT BL 0x%02x\r\n", CPU_BL);
-                            return;
-                        }
-                        case 0x10: {
-                            // Set One DAC Color Register
-                            vga_set_dac_color(CPU_BL, CPU_DH, CPU_CH, CPU_CL);
-                            return;
-                        }
-                        case 0x12: {
-                            // set block of DAC color registers               VGA
-                            uint32_t memloc = CPU_ES * 16 + CPU_DX;
-                            for (uint16_t i = 0; i < CPU_CX; i++) {
-                                uint8_t color_index = (uint8_t)(CPU_BX + i);
-                                uint8_t red = read86(memloc++);
-                                uint8_t green = read86(memloc++);
-                                uint8_t blue = read86(memloc++);
-                                vga_set_dac_color(color_index, red, green, blue);
-                            }
-                            return;
-                        }
-                        case 0x15: {
-                            // Read One DAC Color Register
-                            const uint8_t color_index = CPU_BX & 0xFF;
-                            vga_get_dac_color(color_index, &CPU_DH, &CPU_CH, &CPU_CL);
-                            return;
-                        }
-                        case 0x17: {
-                            // Read a Block of DAC Color Registers
-                            uint32_t memloc = CPU_ES * 16 + CPU_DX;
-                            for (uint16_t i = 0; i < CPU_CX; i++) {
-                                uint8_t color_index = (uint8_t)(CPU_BX + i);
-                                uint8_t red, green, blue;
-                                vga_get_dac_color(color_index, &red, &green, &blue);
-                                write86(memloc++, red);
-                                write86(memloc++, green);
-                                write86(memloc++, blue);
-                            }
-                            return;
-                        }
+                case 0x17: {
+                    // Read a Block of DAC Color Registers
+                    uint32_t memloc = CPU_ES * 16 + CPU_DX;
+                    for (uint16_t i = 0; i < CPU_CX; i++) {
+                        uint8_t color_index = (uint8_t)(CPU_BX + i);
+                        uint8_t red, green, blue;
+                        vga_get_dac_color(color_index, &red, &green, &blue);
+                        write86(memloc++, red);
+                        write86(memloc++, green);
+                        write86(memloc++, blue);
                     }
-                    //printf("Unhandled 10h CPU_AL: 0x%x\r\n", CPU_AL);
-                    break;
-                case 0x1A: /* Video Display Combination Code (VGA/MCGA). */
-                    if (CPU_AL == 0x00u) {
-                        CPU_AL = 0x1A;
-                        CPU_BL = r36sx_bios_display_combination_code_for_mode(
-                            (uint8_t)videomode);
-                        CPU_BH = 0x00;
-                        FIRST_RAM_PAGE[R36SX_BDA_DISPLAY_COMBINATION_CODE] =
-                            CPU_BL;
-                        return;
-                    }
-                    if (CPU_AL == 0x01u) {
-                        FIRST_RAM_PAGE[R36SX_BDA_DISPLAY_COMBINATION_CODE] =
-                            CPU_BL;
-                        CPU_AL = 0x1A;
-                        return;
-                    }
-                    break;
+                    return 1;
+                }
+            }
+            //printf("Unhandled 10h CPU_AL: 0x%x\r\n", CPU_AL);
+            break;
+        case 0x1A: /* Video Display Combination Code (VGA/MCGA). */
+            if (CPU_AL == 0x00u) {
+                CPU_AL = 0x1A;
+                CPU_BL = r36sx_bios_display_combination_code_for_mode(
+                    (uint8_t)videomode);
+                CPU_BH = 0x00;
+                FIRST_RAM_PAGE[R36SX_BDA_DISPLAY_COMBINATION_CODE] =
+                    CPU_BL;
+                return 1;
+            }
+            if (CPU_AL == 0x01u) {
+                FIRST_RAM_PAGE[R36SX_BDA_DISPLAY_COMBINATION_CODE] =
+                    CPU_BL;
+                CPU_AL = 0x1A;
+                return 1;
             }
             break;
-        }
+    }
+    return 0; /* Let the original ROM handle services not implemented here. */
+}
+
+static uint8_t r36sx_cpu_bios_video_entry(void)
+{
+    enum { BIOS_VIDEO_SEGMENT = 0xF000u, BIOS_VIDEO_OFFSET = 0xF065u };
+
+    /* Only the embedded PC/XT ROM's documented video entry is HLE firmware.
+     * A protected-mode vector, RAM handler or user-supplied test ROM is not. */
+    if (CPU_CS != BIOS_VIDEO_SEGMENT || CPU_IP != BIOS_VIDEO_OFFSET ||
+        r36sx_cpu_protected_enabled() ||
+        r36sx_pico286_bios_mode() != R36SX_PICO286_BIOS_NORMAL) {
+        return 0;
+    }
+#if R36SX_DEBUG_PM_DIAG
+    if (CPU_AH == 0x00u) {
+        r36sx_pico286_debug_log("[BIOS] INT10 ROM entry ax=%04X", CPU_AX);
+    }
+#endif
+    return r36sx_bios_video_service();
+}
+
+static void r36sx_cpu_intcall86_real(uint8_t intnum) {
+    switch (intnum) {
+        case 0x10:
+            if (r36sx_bios_video_service()) {
+                return;
+            }
+            break;
         case 0x13:
             return diskhandler();
         case 0x15: /* System BIOS services. */
@@ -6488,8 +6517,6 @@ static void r36sx_cpu_software_interrupt(uint8_t intnum, uint32_t fault_ip)
 {
     if (r36sx_cpu_protected_enabled()) {
         uint8_t handled;
-        uint8_t pm_int10_set_mode = 0;
-        uint8_t pm_int10_mode = 0;
 #if R36SX_DEBUG_PM_DIAG
         uint16_t request_cs = CPU_CS;
         uint32_t request_ip = fault_ip;
@@ -6498,10 +6525,6 @@ static void r36sx_cpu_software_interrupt(uint8_t intnum, uint32_t fault_ip)
         uint32_t request_ecx = CPU_ECX;
         uint32_t request_edx = CPU_EDX;
 #endif
-        if (intnum == 0x10u && CPU_AH == 0x00u) {
-            pm_int10_set_mode = 1;
-            pm_int10_mode = CPU_AL;
-        }
         r36sx_pm_diag_log_interrupt(intnum);
 #if R36SX_DEBUG_PM_DIAG
         if (intnum == 0x21u) {
@@ -6514,18 +6537,9 @@ static void r36sx_cpu_software_interrupt(uint8_t intnum, uint32_t fault_ip)
             intnum, fault_ip, handled, request_cs, request_ip,
             request_eax, request_ebx, request_ecx, request_edx);
 #endif
-        /*
-         * DOS extenders such as DOS/4GW often issue BIOS video calls through a
-         * protected-mode INT 10h stub while entering VGA graphics.  If that
-         * bridge returns without reaching our real-mode BIOS handler, the guest
-         * stays in text mode and later direct VGA programming cannot render
-         * correctly.  Keep this fallback intentionally narrow: only AH=00h
-         * video-mode changes are reflected here.
-         */
-        if (handled && pm_int10_set_mode &&
-            videomode != (uint8_t)(pm_int10_mode & 0x7Fu)) {
-            r36sx_bios_set_video_mode(pm_int10_mode, "pm-fallback");
-        }
+        /* Intel 80386 PRM, INT: this only delivers the IDT gate. The guest
+         * handler has not run yet; neither vector 10h nor AX implies a BIOS
+         * call here. A DOS extender must execute its own real-mode bridge. */
         return;
     }
 
